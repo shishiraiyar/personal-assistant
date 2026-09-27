@@ -1,0 +1,81 @@
+"""Plain-text answers for the slash commands, which skip the LLM."""
+
+from datetime import date, tzinfo
+
+from assistant.memories import Memories
+from assistant.timeutil import from_iso
+from assistant.todos import Todos
+
+RECENT_MEMORIES = 20
+MEMORY_SEARCH_LIMIT = 10
+
+
+def today_text(todos: Todos) -> str:
+    items = todos.list_view("today")
+    groups = [
+        ("Overdue", [todo for todo in items if todo["overdue"]]),
+        ("Today", [todo for todo in items if not todo["overdue"]]),
+    ]
+    return _render(groups, todos.tz, todos.today()) or "Nothing for today."
+
+
+def todos_text(todos: Todos) -> str:
+    """All open todos, each in the first group it belongs to."""
+    open_todos = todos.list_view("all")
+    groups = [("Overdue", [todo for todo in open_todos if todo["overdue"]])]
+    placed = {todo["id"] for todo in groups[0][1]}
+    for label, view in (
+        ("Today", "today"),
+        ("This week", "this_week"),
+        ("This month", "this_month"),
+    ):
+        ids = {todo["id"] for todo in todos.list_view(view)} - placed
+        groups.append((label, [todo for todo in open_todos if todo["id"] in ids]))
+        placed |= ids
+    rest = [todo for todo in open_todos if todo["id"] not in placed]
+    groups.append(("Later", [todo for todo in rest if todo["due_start"] or todo["remind_at"]]))
+    groups.append(
+        ("No date", [todo for todo in rest if not (todo["due_start"] or todo["remind_at"])])
+    )
+    return _render(groups, todos.tz, todos.today()) or "No open todos."
+
+
+async def memories_text(memories: Memories, query: str) -> str:
+    query = query.strip()
+    if query:
+        found = await memories.search(query, MEMORY_SEARCH_LIMIT)
+        empty = "No memories match that."
+    else:
+        found = memories.list_recent(RECENT_MEMORIES)
+        empty = "No memories yet."
+    return "\n".join(f"- {memory['content']} [#{memory['id']}]" for memory in found) or empty
+
+
+def format_todo(todo: dict, tz: tzinfo, today: date) -> str:
+    details = []
+    if todo["due_start"]:
+        start = date.fromisoformat(todo["due_start"])
+        if todo["due_period"] == "week":
+            details.append(f"week of {start:%a %d %b}")
+        elif todo["due_period"] == "month":
+            details.append(f"{start:%B %Y}")
+        elif start != today:
+            details.append(f"{start:%a %d %b}")
+    if todo["remind_at"]:
+        at = from_iso(todo["remind_at"]).astimezone(tz)
+        when = f"{at:%H:%M}" if at.date() == today else f"{at:%a %d %b %H:%M}"
+        details.append(f"reminder {when}" + (", sent" if todo["reminded_at"] else ""))
+    suffix = f" ({'; '.join(details)})" if details else ""
+    return f"- {todo['title']}{suffix} [#{todo['id']}]"
+
+
+def _render(groups: list[tuple[str, list[dict]]], tz: tzinfo, today: date) -> str:
+    lines: list[str] = []
+    for label, items in groups:
+        if not items:
+            continue
+        if lines:
+            lines.append("")
+        lines.append(label)
+        lines.extend(format_todo(todo, tz, today) for todo in items)
+    return "\n".join(lines)

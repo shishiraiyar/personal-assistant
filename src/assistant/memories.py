@@ -88,6 +88,14 @@ class Memories:
         by_id = {row["id"]: dict(row) for row in rows}
         return [by_id[memory_id] for memory_id in top]
 
+    def list_recent(self, limit: int) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT id, content, updated_at FROM memories WHERE deleted_at IS NULL"
+            " ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def count_other_models(self) -> int:
         """Live memories embedded with a model other than the configured one."""
         return self.conn.execute(

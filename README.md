@@ -1,19 +1,27 @@
 # Personal assistant
 
 A small, self-hosted personal AI assistant that lives in Telegram. It remembers useful long-term
-information about you, keeps track of short-term tasks, and reminds you about things at specific
-times. See [DESIGN.md](DESIGN.md) for the design.
+information about you, keeps track of what you need to do, and reminds you about things at
+specific times. See [DESIGN.md](DESIGN.md) for the design.
 
 It's one Python process: a Telegram bot, a tool-calling LLM, SQLite for all state, and a loop
 that sends due reminders every 30 seconds without involving the LLM.
 
-## What it does (v1)
+## What it does
 
 - **Memories**: the LLM decides what's worth remembering and searches memories only when a
   conversation needs them. Search combines keyword matching (SQLite FTS5) with embeddings.
-- **Tasks**: create, list, update, complete and delete, with optional due dates.
-- **Reminders**: one-time reminders at a specific time. When one is due, its text is sent to you
-  as-is.
+- **Profile**: two short blocks, one about the assistant (name, personality) and one about
+  you, that are included with every message. Tell it "your name is Friday" and it sticks.
+- **Todos**: tasks and reminders in one. A todo can be due on a day, in a week or in a month
+  (or have no date), and can have a reminder at a specific time. "Remind me to buy milk at
+  5 PM" is a todo for today with a 17:00 reminder. When a reminder is due, the todo's title is
+  sent to you as-is. The todo stays open until you say it's done, and completing or deleting
+  it cancels its reminder.
+- **Commands** that skip the LLM:
+  - `/today`: overdue todos and today's todos.
+  - `/todos`: all open todos, grouped.
+  - `/memories [query]`: recent memories, or a search.
 - Only messages from your Telegram user ID are answered. Only text messages are supported.
 - The last ~20 messages are kept as context, in memory only, so a restart clears them.
 
@@ -84,6 +92,9 @@ uv run ruff check .
   re-embedding yet.
 - **Schema**: tables are created on startup if they don't exist. There are no migrations, so
   schema changes are made by hand.
+- **Upgrading from v1**: v2 replaced the `tasks` and `reminders` tables with `todos`. If your
+  database was created by v1, stop the assistant and delete `data/assistant.db` before
+  starting v2. This also deletes your memories.
 - **Missed reminders**: reminders that came due while the assistant was down are sent on the
   first check after it starts, with a note saying when they were due.
 - **Lockfile**: `uv.lock` isn't committed yet, so the Docker build resolves the latest
@@ -103,7 +114,7 @@ sqlite3 data/assistant.db ".backup 'backups/assistant-$(date +%F).db'"
 
 ## Roadmap
 
-- **v2**: tools to list and cancel reminders; `/tasks`, `/reminders` and `/memories` commands
-  that skip the LLM; conversation history that survives restarts.
 - **v3**: recurring reminders, a cheap router in front of the main LLM, Done/Snooze buttons on
   reminders, voice notes.
+- **Later**: separate conversations using Telegram's threaded mode (topics in the private chat
+  with the bot), and a dedicated UI.

@@ -3,6 +3,8 @@ from datetime import datetime, tzinfo
 
 from openai import AsyncOpenAI
 
+from assistant.profile import MAX_LENGTH as PROFILE_MAX_LENGTH
+from assistant.profile import Profile
 from assistant.timeutil import utcnow
 from assistant.tools import Toolbox
 
@@ -10,17 +12,24 @@ MAX_TOOL_ROUNDS = 8
 
 SYSTEM_PROMPT = """\
 You are a personal assistant for one person, talking to them over Telegram. You help them \
-remember things, keep track of things, and get reminded at specific times.
+remember things, keep track of what they need to do, and remind them at specific times.
 
 Deciding what to do:
-- Something the user needs to do is a task (create_task). Give it a due date only if one is \
-stated or clearly implied.
-- A notification at a specific time is a reminder (create_reminder). When it fires, its text \
-is sent to the user exactly as written, so write it as the message they should receive.
+- Something the user needs to do is a todo (create_todo). Give it a due date only if one is \
+stated or clearly implied: a specific day, or a whole week or month for things like "this week" \
+or "this month". Give it a reminder only when the user wants to be notified at a specific time.
+- "Remind me to buy milk at 5 PM" is one todo due today with a reminder at 17:00. After its \
+reminder is sent, a todo stays open until the user says it's done.
 - Durable information worth keeping is a memory: long-term goals, preferences, plans, ideas \
 and important personal context, whether the user says it's worth remembering or clearly implies \
-it. Tasks and reminders are not memories, and completing a task doesn't require changing memories.
+it. Todos are not memories, and completing a todo doesn't require changing memories.
 - Most messages need no tools. If it's genuinely unclear what the user wants saved, ask.
+
+Todos:
+- For questions like "what do I need to do today?", call list_todos with the matching view.
+- To cancel a reminder, clear remind_at with update_todo. To snooze it, set a new remind_at.
+- Messages like "Sent reminder for todo 12: ..." are reminders the app sent on its own. If the \
+user then says it's done, complete that todo.
 
 Memory:
 - Memories are not in your context. Call search_memory only when the conversation depends on \
@@ -36,6 +45,22 @@ Other rules:
 or scheduled unless the tool succeeded.
 - Be brief. Write plain text without Markdown; it is not rendered.
 
+Your profile:
+The two blocks below are included with every message, so you always know them.
+- About you: your name, personality and how you talk.
+- About the user: their name, how they like to be addressed, and anything else that should \
+shape almost every reply.
+
+About you:
+{assistant}
+
+About the user:
+{user}
+
+When the user tells you something that belongs here, update it with update_profile. That \
+replaces the whole block, so keep what still applies. Each block is limited to {limit:,} \
+characters. Everything else worth remembering goes into memories, not the profile.
+
 Current local time: {now}
 """
 
@@ -50,6 +75,7 @@ class Agent:
         client: AsyncOpenAI,
         model: str,
         toolbox: Toolbox,
+        profile: Profile,
         tz: tzinfo,
         history_messages: int,
         clock: Callable[[], datetime] = utcnow,
@@ -57,6 +83,7 @@ class Agent:
         self.client = client
         self.model = model
         self.toolbox = toolbox
+        self.profile = profile
         self.tz = tz
         self.history_messages = history_messages
         self.clock = clock
@@ -64,9 +91,10 @@ class Agent:
         self._turns: list[list[dict]] = []
 
     async def reply(self, text: str) -> str:
-        system = {"role": "system", "content": self.system_prompt()}
         turn: list[dict] = [{"role": "user", "content": text}]
         for _ in range(MAX_TOOL_ROUNDS):
+            # Rebuilt every round so a profile update is visible straight away.
+            system = {"role": "system", "content": self.system_prompt()}
             response = await self.client.chat.completions.create(
                 model=self.model,
                 messages=[system, *self.history(), *turn],
@@ -111,7 +139,24 @@ class Agent:
     def system_prompt(self) -> str:
         local = self.clock().astimezone(self.tz)
         now = f"{local:%A %Y-%m-%d %H:%M} ({self.tz}, UTC{local:%z})"
-        return SYSTEM_PROMPT.format(now=now)
+        profile = self.profile.get()
+        return SYSTEM_PROMPT.format(
+            assistant=profile["assistant"] or "(not set)",
+            user=profile["user"] or "(not set)",
+            limit=PROFILE_MAX_LENGTH,
+            now=now,
+        )
+
+    def add_reminder_note(self, todo: dict) -> None:
+        """Record a reminder the app sent, so a reply like "done" can be tied to its todo."""
+        self._remember(
+            [
+                {
+                    "role": "assistant",
+                    "content": f"Sent reminder for todo {todo['id']}: {todo['title']}",
+                }
+            ]
+        )
 
     def history(self) -> list[dict]:
         return [message for turn in self._turns for message in turn]

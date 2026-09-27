@@ -4,8 +4,10 @@ import pytest
 
 from assistant.timeutil import (
     format_local,
+    local_midnight,
     parse_date,
     parse_local_datetime,
+    period_range,
     to_iso,
     to_local_iso,
 )
@@ -47,3 +49,27 @@ def test_to_local_iso():
 
 def test_format_local():
     assert format_local(datetime(2026, 9, 27, 12, 30, tzinfo=UTC), IST) == "Sun 27 Sep 2026, 18:00"
+
+
+@pytest.mark.parametrize(
+    ("anchor", "period", "expected"),
+    [
+        (date(2026, 9, 30), "day", (date(2026, 9, 30), date(2026, 9, 30))),
+        (date(2026, 9, 30), "week", (date(2026, 9, 28), date(2026, 10, 4))),
+        (date(2026, 9, 28), "week", (date(2026, 9, 28), date(2026, 10, 4))),
+        (date(2026, 10, 4), "week", (date(2026, 9, 28), date(2026, 10, 4))),
+        (date(2026, 12, 31), "month", (date(2026, 12, 1), date(2026, 12, 31))),
+        (date(2028, 2, 1), "month", (date(2028, 2, 1), date(2028, 2, 29))),
+    ],
+)
+def test_period_range(anchor, period, expected):
+    assert period_range(anchor, period) == expected
+
+
+def test_unknown_period():
+    with pytest.raises(ValueError, match="day, week or month"):
+        period_range(date(2026, 9, 30), "year")
+
+
+def test_local_midnight():
+    assert to_iso(local_midnight(date(2026, 9, 28), IST)) == "2026-09-27T18:30:00+00:00"

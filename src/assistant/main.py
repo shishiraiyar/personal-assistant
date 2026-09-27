@@ -9,8 +9,8 @@ from assistant.bot import TelegramBot
 from assistant.config import ConfigError, load_config
 from assistant.embeddings import Embedder
 from assistant.memories import Memories
-from assistant.reminders import Reminders
-from assistant.tasks import Tasks
+from assistant.profile import Profile
+from assistant.todos import Todos
 from assistant.tools import Toolbox
 
 
@@ -36,11 +36,14 @@ def main() -> None:
             " EMBEDDING_MODEL back to the model they were created with."
         )
 
-    reminders = Reminders(conn, config.timezone)
-    toolbox = Toolbox(memories, Tasks(conn), reminders, config.timezone)
+    todos = Todos(conn, config.timezone)
+    profile = Profile(conn)
+    toolbox = Toolbox(memories, todos, profile, config.timezone)
     llm = AsyncOpenAI(base_url=config.llm_base_url, api_key=config.llm_api_key, timeout=120)
-    agent = Agent(llm, config.llm_model, toolbox, config.timezone, config.history_messages)
-    TelegramBot(config.telegram_bot_token, config.telegram_allowed_user_id, agent, reminders).run()
+    agent = Agent(llm, config.llm_model, toolbox, profile, config.timezone, config.history_messages)
+    TelegramBot(
+        config.telegram_bot_token, config.telegram_allowed_user_id, agent, todos, memories
+    ).run()
 
 
 if __name__ == "__main__":

@@ -29,24 +29,25 @@ CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF content ON memories BEG
     INSERT INTO memories_fts (rowid, content) VALUES (new.id, new.content);
 END;
 
-CREATE TABLE IF NOT EXISTS tasks (
+CREATE TABLE IF NOT EXISTS todos (
     id INTEGER PRIMARY KEY,
     title TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
-    due_date TEXT,
+    due_period TEXT CHECK (due_period IN ('day', 'week', 'month')),
+    due_start TEXT,
+    due_end TEXT,
+    remind_at TEXT,
+    reminded_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     completed_at TEXT,
     deleted_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS reminders (
-    id INTEGER PRIMARY KEY,
-    text TEXT NOT NULL,
-    fire_at_utc TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent')),
-    created_at TEXT NOT NULL,
-    sent_at TEXT
+CREATE TABLE IF NOT EXISTS profile (
+    section TEXT PRIMARY KEY CHECK (section IN ('assistant', 'user')),
+    content TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 """
 

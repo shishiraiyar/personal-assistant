@@ -1,11 +1,12 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime
 
 import pytest
 
 from assistant import reminders as reminder_loop
-from assistant.reminders import MAX_TEXT_LENGTH, Reminders, deliver_due
-from tests.fakes import IST, NOW
+from assistant.reminders import deliver_due
+from assistant.todos import Todos
+from tests.fakes import IST
 
 
 class FakeSender:
@@ -19,9 +20,13 @@ class FakeSender:
         self.sent.append(text)
 
 
+def at(hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 9, 27, hour, minute, tzinfo=IST)
+
+
 @pytest.fixture
-def reminders(conn, clock):
-    return Reminders(conn, IST, clock)
+def todos(conn, clock):
+    return Todos(conn, IST, clock)
 
 
 @pytest.fixture
@@ -29,68 +34,63 @@ def send():
     return FakeSender()
 
 
-def status(conn, reminder_id: int) -> str:
-    return conn.execute("SELECT status FROM reminders WHERE id = ?", (reminder_id,)).fetchone()[0]
-
-
-def test_create_validates_input(reminders):
-    with pytest.raises(ValueError, match="not in the future"):
-        reminders.create("Buy milk", NOW)
-    with pytest.raises(ValueError, match="empty"):
-        reminders.create("  ", NOW + timedelta(hours=1))
-    with pytest.raises(ValueError, match=str(MAX_TEXT_LENGTH)):
-        reminders.create("x" * (MAX_TEXT_LENGTH + 1), NOW + timedelta(hours=1))
-
-
-def test_past_time_error_uses_local_time(reminders):
-    with pytest.raises(ValueError, match="Sun 27 Sep 2026, 13:00"):
-        reminders.create("Buy milk", NOW - timedelta(hours=1))
-
-
-async def test_due_reminder_is_sent_once(reminders, send, clock, conn):
-    reminder = reminders.create("Buy milk", NOW + timedelta(hours=4))
-    await deliver_due(reminders, send)
+async def test_due_reminder_is_sent_once_and_todo_stays_open(todos, send, clock):
+    todo = todos.create("Buy milk", remind_at=at(17))
+    sent_todos = []
+    await deliver_due(todos, send, sent_todos.append)
     assert send.sent == []
 
-    clock.advance(hours=4)
-    await deliver_due(reminders, send)
-    await deliver_due(reminders, send)
+    clock.advance(hours=3)
+    await deliver_due(todos, send, sent_todos.append)
+    await deliver_due(todos, send, sent_todos.append)
     assert send.sent == ["Buy milk"]
-    assert status(conn, reminder["id"]) == "sent"
+    assert [t["id"] for t in sent_todos] == [todo["id"]]
+    stored = todos.get(todo["id"])
+    assert (stored["status"], stored["reminded_at"]) == ("open", "2026-09-27T11:30:00+00:00")
 
 
-async def test_failed_send_is_retried(reminders, send, clock, conn):
-    reminder = reminders.create("Buy milk", NOW + timedelta(minutes=1))
+async def test_completed_todo_is_not_reminded(todos, send, clock):
+    todo = todos.create("Buy milk", remind_at=at(17))
+    todos.complete(todo["id"])
+    clock.advance(hours=3)
+    await deliver_due(todos, send)
+    assert send.sent == []
+
+
+async def test_failed_send_is_retried(todos, send, clock):
+    todo = todos.create("Buy milk", remind_at=at(14, 1))
     clock.advance(minutes=1)
     send.fail = True
-    await deliver_due(reminders, send)
-    assert status(conn, reminder["id"]) == "pending"
+    sent_todos = []
+    await deliver_due(todos, send, sent_todos.append)
+    assert todos.get(todo["id"])["reminded_at"] is None
+    assert sent_todos == []
 
     send.fail = False
     clock.advance(seconds=30)
-    await deliver_due(reminders, send)
+    await deliver_due(todos, send, sent_todos.append)
     assert send.sent == ["Buy milk"]
-    assert status(conn, reminder["id"]) == "sent"
+    assert len(sent_todos) == 1
 
 
-async def test_late_reminder_gets_a_note(reminders, send, clock):
-    reminders.create("Buy milk", NOW + timedelta(hours=4))
+async def test_late_reminder_gets_a_note(todos, send, clock):
+    todos.create("Buy milk", remind_at=at(18))
     clock.advance(hours=4, minutes=5)
-    reminders.create("Call mum", clock.now + timedelta(minutes=1))
+    todos.create("Call mum", remind_at=at(18, 6))
     clock.advance(minutes=1)
-    await deliver_due(reminders, send)
+    await deliver_due(todos, send)
     assert send.sent == [
         "Buy milk\n\n(Late: this was due Sun 27 Sep 2026, 18:00)",
         "Call mum",
     ]
 
 
-async def test_loop_reports_unexpected_errors(reminders, send, monkeypatch):
+async def test_loop_reports_unexpected_errors(todos, send, monkeypatch):
     def broken(now):
         raise RuntimeError("database is locked")
 
-    monkeypatch.setattr(reminders, "due", broken)
-    task = asyncio.create_task(reminder_loop.run(reminders, send, interval=0.01))
+    monkeypatch.setattr(todos, "due_reminders", broken)
+    task = asyncio.create_task(reminder_loop.run(todos, send, interval=0.01))
     await asyncio.sleep(0.05)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

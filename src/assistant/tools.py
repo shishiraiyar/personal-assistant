@@ -3,9 +3,10 @@ import logging
 from datetime import tzinfo
 
 from assistant.memories import MAX_LIMIT, Memories
-from assistant.reminders import Reminders
-from assistant.tasks import Tasks
+from assistant.profile import MAX_LENGTH as PROFILE_MAX_LENGTH
+from assistant.profile import SECTIONS, Profile
 from assistant.timeutil import parse_date, parse_local_datetime, to_local_iso
+from assistant.todos import PERIODS, VIEWS, Todos
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,21 @@ def _tool(name: str, description: str, properties: dict, required: tuple[str, ..
 
 
 _ID = {"type": "integer"}
+_DUE_DATE = {
+    "type": "string",
+    "description": "Local date YYYY-MM-DD. For a week or month, any date inside it.",
+}
+_DUE_PERIOD = {
+    "type": "string",
+    "enum": list(PERIODS),
+    "description": "Whether the todo is for that day (default), its Monday-Sunday week, or its"
+    " calendar month. Needs due_date.",
+}
+_REMIND_AT = {
+    "type": "string",
+    "description": "Local ISO-8601 datetime in the future, for example 2026-09-27T17:00. At that"
+    " time the todo's title is sent to the user as-is.",
+}
 
 SCHEMAS = [
     _tool(
@@ -47,7 +63,7 @@ SCHEMAS = [
     _tool(
         "create_memory",
         "Store a new long-term memory: durable information about the user, such as goals,"
-        " preferences, plans, ideas or important personal context. Not for tasks or reminders.",
+        " preferences, plans, ideas or important personal context. Not for todos.",
         {"content": {"type": "string", "description": "A short, self-contained statement."}},
         ("content",),
     ),
@@ -59,55 +75,67 @@ SCHEMAS = [
     ),
     _tool("delete_memory", "Delete a memory that is wrong or superseded.", {"id": _ID}, ("id",)),
     _tool(
-        "create_task",
-        "Create a short-term task: something the user needs to do.",
+        "create_todo",
+        "Create a todo: something the user needs to do. Optionally due on a day, in a week or in"
+        " a month, and optionally with a reminder at a specific time. A reminder without a"
+        " due_date makes the todo due on the reminder's day.",
         {
-            "title": {"type": "string"},
-            "due_date": {"type": "string", "description": "Optional local date, YYYY-MM-DD."},
+            "title": {
+                "type": "string",
+                "description": "Short, and written as the reminder message the user should get.",
+            },
+            "due_date": _DUE_DATE,
+            "due_period": _DUE_PERIOD,
+            "remind_at": _REMIND_AT,
         },
         ("title",),
     ),
     _tool(
-        "list_tasks",
-        "List the user's tasks.",
-        {
-            "status": {
-                "type": "string",
-                "enum": ["open", "done", "all"],
-                "description": "Default open.",
-            }
-        },
+        "list_todos",
+        "List todos. today: due today or with a reminder today. this_week: due on a day this"
+        " week or in this week (not this month's). this_month: anything due this month. all:"
+        " every open todo, including undated ones. done: recently completed. Every view except"
+        " done also includes overdue todos, marked overdue.",
+        {"view": {"type": "string", "enum": list(VIEWS)}},
+        ("view",),
     ),
     _tool(
-        "update_task",
-        "Change a task's title or due date.",
+        "update_todo",
+        "Change a todo's title, due date or reminder. An empty string for due_date or remind_at"
+        " removes it. Setting remind_at again after a reminder was sent schedules a new one"
+        " (snooze).",
         {
             "id": _ID,
             "title": {"type": "string"},
-            "due_date": {
-                "type": "string",
-                "description": "New local date YYYY-MM-DD, or an empty string to remove it.",
-            },
+            "due_date": _DUE_DATE,
+            "due_period": _DUE_PERIOD,
+            "remind_at": _REMIND_AT,
         },
         ("id",),
     ),
-    _tool("complete_task", "Mark a task as done.", {"id": _ID}, ("id",)),
-    _tool("delete_task", "Delete a task.", {"id": _ID}, ("id",)),
     _tool(
-        "create_reminder",
-        "Schedule a one-time reminder. At that time the text is sent to the user exactly as"
-        " written, without involving you.",
+        "complete_todo",
+        "Mark a todo as done. This also cancels its reminder.",
+        {"id": _ID},
+        ("id",),
+    ),
+    _tool("delete_todo", "Delete a todo and its reminder.", {"id": _ID}, ("id",)),
+    _tool(
+        "update_profile",
+        "Replace one block of the profile that is included with every message. The content"
+        " replaces the whole block, so include what still applies. An empty string clears it.",
         {
-            "time": {
+            "section": {
                 "type": "string",
-                "description": "Local ISO-8601 datetime, for example 2026-09-27T18:00.",
+                "enum": list(SECTIONS),
+                "description": "assistant: about you. user: about the user.",
             },
-            "text": {
+            "content": {
                 "type": "string",
-                "description": "The message the user will receive, for example 'Buy milk'.",
+                "description": f"At most {PROFILE_MAX_LENGTH} characters.",
             },
         },
-        ("time", "text"),
+        ("section", "content"),
     ),
 ]
 
@@ -115,10 +143,10 @@ SCHEMAS = [
 class Toolbox:
     schemas = SCHEMAS
 
-    def __init__(self, memories: Memories, tasks: Tasks, reminders: Reminders, tz: tzinfo):
+    def __init__(self, memories: Memories, todos: Todos, profile: Profile, tz: tzinfo):
         self.memories = memories
-        self.tasks = tasks
-        self.reminders = reminders
+        self.todos = todos
+        self.profile = profile
         self.tz = tz
         self._handlers = {
             schema["function"]["name"]: getattr(self, "_" + schema["function"]["name"])
@@ -154,43 +182,67 @@ class Toolbox:
         self.memories.delete(int(id))
         return {"deleted": int(id)}
 
-    async def _create_task(self, title: str, due_date: str | None = None) -> dict:
-        task = self.tasks.create(title, parse_date(due_date) if due_date else None)
-        return {"created": self._task(task)}
-
-    async def _list_tasks(self, status: str = "open") -> dict:
-        return {"tasks": [self._task(task) for task in self.tasks.list_by_status(status)]}
-
-    async def _update_task(
-        self, id: int, title: str | None = None, due_date: str | None = None
+    async def _create_todo(
+        self,
+        title: str,
+        due_date: str | None = None,
+        due_period: str | None = None,
+        remind_at: str | None = None,
     ) -> dict:
-        task = self.tasks.update(
+        todo = self.todos.create(
+            title,
+            due_date=parse_date(due_date) if due_date else None,
+            due_period=due_period or None,
+            remind_at=parse_local_datetime(remind_at, self.tz) if remind_at else None,
+        )
+        return {"created": self._todo(todo)}
+
+    async def _list_todos(self, view: str) -> dict:
+        return {"todos": [self._todo(todo) for todo in self.todos.list_view(view)]}
+
+    async def _update_todo(
+        self,
+        id: int,
+        title: str | None = None,
+        due_date: str | None = None,
+        due_period: str | None = None,
+        remind_at: str | None = None,
+    ) -> dict:
+        todo = self.todos.update(
             int(id),
             title=title,
             due_date=parse_date(due_date) if due_date else None,
-            clear_due_date=due_date == "",
+            due_period=due_period or None,
+            clear_due=due_date == "",
+            remind_at=parse_local_datetime(remind_at, self.tz) if remind_at else None,
+            clear_reminder=remind_at == "",
         )
-        return {"updated": self._task(task)}
+        return {"updated": self._todo(todo)}
 
-    async def _complete_task(self, id: int) -> dict:
-        return {"completed": self._task(self.tasks.complete(int(id)))}
+    async def _complete_todo(self, id: int) -> dict:
+        return {"completed": self._todo(self.todos.complete(int(id)))}
 
-    async def _delete_task(self, id: int) -> dict:
-        self.tasks.delete(int(id))
+    async def _delete_todo(self, id: int) -> dict:
+        self.todos.delete(int(id))
         return {"deleted": int(id)}
 
-    async def _create_reminder(self, time: str, text: str) -> dict:
-        reminder = self.reminders.create(text, parse_local_datetime(time, self.tz))
-        return {
-            "created": {
-                "id": reminder["id"],
-                "text": reminder["text"],
-                "time": self._local(reminder["fire_at_utc"]),
-            }
-        }
+    async def _update_profile(self, section: str, content: str) -> dict:
+        self.profile.update(section, content)
+        return {"updated": section}
 
-    def _task(self, task: dict) -> dict:
-        return {**task, "completed_at": self._local(task["completed_at"])}
+    def _todo(self, todo: dict) -> dict:
+        return {
+            "id": todo["id"],
+            "title": todo["title"],
+            "status": todo["status"],
+            "due_period": todo["due_period"],
+            "due_start": todo["due_start"],
+            "due_end": todo["due_end"],
+            "remind_at": self._local(todo["remind_at"]),
+            "reminder_sent": todo["reminded_at"] is not None,
+            "overdue": todo["overdue"],
+            "completed_at": self._local(todo["completed_at"]),
+        }
 
     def _local(self, value: str | None) -> str | None:
         return to_local_iso(value, self.tz)

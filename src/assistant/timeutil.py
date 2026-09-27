@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 
 def utcnow() -> datetime:
@@ -39,6 +39,25 @@ def parse_date(value: str) -> date:
         return date.fromisoformat(value.strip())
     except ValueError:
         raise ValueError(f"Invalid date {value!r}; expected YYYY-MM-DD") from None
+
+
+def period_range(anchor: date, period: str) -> tuple[date, date]:
+    """The first and last day of the day, Monday-to-Sunday week or calendar month containing
+    anchor."""
+    if period == "day":
+        return anchor, anchor
+    if period == "week":
+        start = anchor - timedelta(days=anchor.weekday())
+        return start, start + timedelta(days=6)
+    if period == "month":
+        start = anchor.replace(day=1)
+        next_month = (start + timedelta(days=32)).replace(day=1)
+        return start, next_month - timedelta(days=1)
+    raise ValueError(f"Unknown period {period!r}; expected day, week or month")
+
+
+def local_midnight(day: date, tz: tzinfo) -> datetime:
+    return datetime.combine(day, time(), tzinfo=tz)
 
 
 def format_local(dt: datetime, tz: tzinfo) -> str:

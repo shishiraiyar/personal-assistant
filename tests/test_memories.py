@@ -153,6 +153,17 @@ async def test_search_limit(memories):
         await memories.search("note", limit=21)
 
 
+async def test_list_recent(memories, clock):
+    await memories.create(JAZZ)
+    clock.advance(minutes=1)
+    partner = await memories.create(PARTNER)
+    clock.advance(minutes=1)
+    locker = await memories.create(LOCKER)
+    memories.delete(partner["id"])
+    assert [m["content"] for m in memories.list_recent(5)] == [LOCKER, JAZZ]
+    assert [m["id"] for m in memories.list_recent(1)] == [locker["id"]]
+
+
 async def test_count_other_models(conn, clock):
     old = FakeEmbedder()
     old.model = "old-model"

@@ -20,13 +20,17 @@ Telegram is the only user interface.
                                 ▼
                            Main LLM
                                 │
-                  ┌─────────────┼─────────────┐
-                  │             │             │
-             normal reply     Tasks       Reminders
-                                │             │
-                                ▼             ▼
-                           structured     structured
-                              state         state
+                  ┌─────────────┴─────────────┐
+                  │                           │
+             normal reply                   Todos
+                                   (optional due period
+                                    and reminder time)
+                                              │
+                                              ▼
+                                      structured state
+                                              │
+                                              ▼
+                                      reminder scheduler
 ```
 
 The main LLM handles:
@@ -36,8 +40,8 @@ The main LLM handles:
 - Deciding what should become a memory
 - Searching existing memories when relevant
 - Creating, updating, and deleting memories
-- Creating and managing tasks
-- Creating reminders
+- Keeping a small profile (who the assistant is, who I am) up to date
+- Creating and managing todos, including their reminders
 
 The application handles the actual structured state and scheduling.
 
@@ -82,48 +86,76 @@ For example, if I say:
 
 > Remind me to buy milk tomorrow.
 
-The assistant should simply create the reminder rather than bringing up unrelated long-term goals or personal context.
+The assistant should simply create the todo and its reminder rather than bringing up unrelated long-term goals or personal context.
 
 When I ask about something that depends on historical context, the LLM can explicitly search memory.
 
-## Tasks
+### Profile
 
-Tasks are structured, short-term actionable state.
+A small part of memory is always in context: a profile with two short blocks.
+
+- About the assistant: its name, personality, and how it talks.
+- About me: my name, how I like to be addressed, and anything else that should shape almost every reply.
+
+If I say "Your name is xyz", the assistant should remember it in every conversation without having to search.
+
+```text
+update_profile(section, content)
+```
+
+Each call replaces a whole block, and each block is capped at 1,000 characters. Everything else worth remembering stays in searchable memories.
+
+## Todos
+
+Todos are structured, short-term actionable state. Tasks and reminders are the same thing: a todo can have a due period, a reminder time, both, or neither.
 
 For example:
 
 > I should research something tomorrow.
 
-The assistant creates a task rather than storing that sentence as a long-term memory.
+The assistant creates a todo rather than storing that sentence as a long-term memory.
 
-A minimal task model could contain:
+A todo contains:
 
 ```text
 id
 title
-status
-due_date
+status              open | done
+due period          a day, a Monday–Sunday week, a calendar month, or none
+reminder time       optional
 ```
 
-Possible tools:
+Examples:
+
+| I say | Stored as |
+| --- | --- |
+| Remind me to buy milk at 5 PM | due today, reminder at 17:00 |
+| Buy milk today | due today |
+| Renew my passport this week | due this week |
+| Pay rent this month | due this month |
+| Learn Rust someday | no due date |
+
+"What do I need to do today?" shows todos due today and todos with a reminder today. Todos due this week or this month don't show up there, but overdue todos show up everywhere.
+
+Tools:
 
 ```text
-create_task(...)
-list_tasks(...)
-update_task(...)
-complete_task(...)
-delete_task(...)
+create_todo(title, due_date?, due_period?, remind_at?)
+list_todos(view)              today | this_week | this_month | all | done
+update_todo(id, ...)
+complete_todo(id)
+delete_todo(id)
 ```
 
-Tasks and memories are intentionally separate.
+Todos and memories are intentionally separate.
 
-A task represents something that needs to be done. A memory represents information worth retaining.
+A todo represents something that needs to be done. A memory represents information worth retaining.
 
-Completing a task does not automatically require modifying memory.
+Completing a todo does not automatically require modifying memory.
 
-## Reminders
+### Reminders
 
-Reminders are structured, time-based notifications.
+A reminder is a time attached to a todo.
 
 For example:
 
@@ -132,18 +164,18 @@ For example:
 The LLM calls:
 
 ```text
-create_reminder(time, "Buy milk")
+create_todo("Buy milk", remind_at=tomorrow 18:00)
 ```
 
-The scheduler stores the reminder.
-
-When the scheduled time arrives, the system sends a Telegram message directly:
+When the reminder time arrives, the system sends a Telegram message directly:
 
 > Buy milk
 
 The LLM is not invoked when the reminder fires.
 
 This makes reminders deterministic, cheap, and reliable.
+
+The todo stays open after its reminder is sent until I mark it done. Completing or deleting a todo cancels its reminder, and setting a new time snoozes it.
 
 ## Scheduled Tasks / Cron
 
@@ -166,11 +198,12 @@ The default context should remain small:
 
 ```text
 System instructions
++ profile (two short blocks)
 + current date/time
 + recent conversation
 ```
 
-Memories are not dumped into every prompt.
+Memories are not dumped into every prompt. The profile is the only part of memory that is always included, and it is kept deliberately small.
 
 Instead, the LLM has access to:
 
