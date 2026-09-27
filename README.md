@@ -33,12 +33,33 @@ searched and the assistant tells you so. Unexpected errors are sent to you on Te
 
 ## Run with Docker
 
-```sh
-docker compose up -d --build
-docker compose logs -f
-```
+Every push to `main` builds an image and publishes it to the GitHub container registry as
+`ghcr.io/shishiraiyar/personal-assistant`, tagged `latest` and with the commit SHA (see
+`.github/workflows/image.yml`). The image is private, like the repository.
 
-The database lives in `./data/assistant.db` on the host.
+On the server:
+
+1. Create a [personal access token (classic)](https://github.com/settings/tokens/new?scopes=read:packages)
+   with only the `read:packages` scope, and log in once:
+
+   ```sh
+   echo <TOKEN> | docker login ghcr.io -u shishiraiyar --password-stdin
+   ```
+
+2. Copy `docker-compose.yml` and `.env.example` into a directory on the server (for example
+   with `scp`), then create `.env` from `.env.example` as described in [Setup](#setup).
+3. Start it:
+
+   ```sh
+   docker compose up -d
+   docker compose logs -f
+   ```
+
+To update to the latest image: `docker compose pull && docker compose up -d`.
+
+The database lives in `./data/assistant.db` next to `docker-compose.yml`. To run a locally built
+image instead, build it with the same tag:
+`docker build -t ghcr.io/shishiraiyar/personal-assistant:latest .`
 
 ## Run locally
 
