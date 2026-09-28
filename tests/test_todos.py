@@ -28,6 +28,79 @@ def todos(conn, clock):
     return Todos(conn, IST, clock)
 
 
+def test_defaults(todos):
+    todo = todos.create("Buy milk")
+    assert (todo["priority"], todo["tags"]) == ("none", [])
+
+
+def test_priority_breaks_ties_within_the_same_date_only(todos):
+    todos.create("tuesday none", date(2026, 9, 29))
+    todos.create("friday high", date(2026, 10, 2), priority="high")
+    todos.create("friday none", date(2026, 10, 2))
+    todos.create("friday low", date(2026, 10, 2), priority="low")
+    todos.create(
+        "friday medium, reminder", date(2026, 10, 2), "day", at(date(2026, 10, 2), 9), "medium"
+    )
+    todos.create("someday high", priority="high")
+    todos.create("someday none")
+    assert titles(todos.list_view("all")) == [
+        "tuesday none",
+        "friday high",
+        "friday medium, reminder",
+        "friday low",
+        "friday none",
+        "someday high",
+        "someday none",
+    ]
+
+
+def test_update_priority(todos):
+    todo = todos.create("Call the bank")
+    assert todos.update(todo["id"], priority="high")["priority"] == "high"
+    assert todos.update(todo["id"], priority="none")["priority"] == "none"
+    with pytest.raises(ValueError, match="priority must be one of"):
+        todos.update(todo["id"], priority="urgent")
+    with pytest.raises(ValueError, match="priority must be one of"):
+        todos.create("x", priority="urgent")
+
+
+def test_tags_on_todos(todos):
+    for name in ("shopping", "bills", "home"):
+        todos.tags.create(name)
+    todo = todos.create("Buy eggs", tags=["Shopping", "#home", "shopping"])
+    assert todo["tags"] == ["home", "shopping"]
+    assert todos.update(todo["id"], tags=["bills"])["tags"] == ["bills"]
+    assert todos.update(todo["id"], title="Buy 12 eggs")["tags"] == ["bills"]
+    assert todos.update(todo["id"], tags=[])["tags"] == []
+
+
+def test_only_existing_tags_can_be_used(todos, conn):
+    todos.tags.create("shopping")
+    with pytest.raises(LookupError, match="There's no tag 'shoping'. Tags: shopping."):
+        todos.create("Buy eggs", tags=["shoping"])
+    assert conn.execute("SELECT COUNT(*) FROM todos").fetchone()[0] == 0
+    todo = todos.create("Buy eggs", tags=["shopping"])
+    with pytest.raises(LookupError):
+        todos.update(todo["id"], tags=["shopping", "travel"])
+    assert todos.get(todo["id"])["tags"] == ["shopping"]
+
+
+def test_filter_by_tag(todos, clock):
+    todos.tags.create("shopping")
+    todos.tags.create("work")
+    todos.create("Buy eggs", tags=["shopping"])
+    todos.create("Buy milk today", SUNDAY, tags=["shopping"])
+    todos.create("Report", SUNDAY, tags=["work"])
+    done = todos.create("Buy bread", tags=["shopping"])
+    todos.complete(done["id"])
+    assert titles(todos.list_view("all", "shopping")) == ["Buy milk today", "Buy eggs"]
+    assert titles(todos.list_view("today", "#Shopping")) == ["Buy milk today"]
+    assert titles(todos.list_view("done", "shopping")) == ["Buy bread"]
+    assert todos.list_view("done", "work") == []
+    with pytest.raises(LookupError, match="There's no tag 'travel'"):
+        todos.list_view("all", "travel")
+
+
 @pytest.fixture
 def wednesday(conn):
     return Todos(conn, IST, FakeClock(WEDNESDAY))

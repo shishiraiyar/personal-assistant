@@ -52,7 +52,7 @@ def load_config(env: Mapping[str, str] = os.environ) -> Config:
         embedding_model=values["EMBEDDING_MODEL"],
         timezone=_timezone(env.get("TIMEZONE", "").strip() or "Asia/Kolkata"),
         db_path=env.get("DB_PATH", "").strip() or "/data/assistant.db",
-        history_messages=_history_messages(env.get("HISTORY_MESSAGES", "").strip() or "20"),
+        history_messages=_history_messages(env.get("HISTORY_MESSAGES", "").strip() or "50"),
     )
 
 

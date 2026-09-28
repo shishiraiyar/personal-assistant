@@ -24,6 +24,41 @@ def test_empty_lists(todos):
     assert commands.todos_text(todos) == "No open todos."
 
 
+def test_priority_and_tags_are_shown(todos):
+    todos.tags.create("shopping")
+    todos.tags.create("admin")
+    todos.tags.create("travel")
+    todos.create("Buy milk", remind_at=at(SUNDAY, 17), priority="high", tags=["shopping"])
+    todos.create("Renew passport", date(2026, 10, 5), "week", tags=["travel", "admin"])
+    todos.create("Call mum", priority="low")
+    assert commands.todos_text(todos) == (
+        "Today\n"
+        "- Buy milk (high; reminder 17:00) #shopping [#1]\n"
+        "\n"
+        "Later\n"
+        "- Renew passport (week of Mon 05 Oct) #admin #travel [#2]\n"
+        "\n"
+        "No date\n"
+        "- Call mum (low) [#3]"
+    )
+
+
+def test_todos_for_one_tag(todos):
+    todos.tags.create("shopping")
+    todos.tags.create("travel")
+    todos.create("Buy milk", SUNDAY, tags=["shopping"])
+    todos.create("Buy eggs", tags=["shopping"])
+    todos.create("Book flights", SUNDAY)
+    assert commands.todos_text(todos, "#Shopping") == (
+        "Today\n- Buy milk #shopping [#1]\n\nNo date\n- Buy eggs #shopping [#2]"
+    )
+    assert commands.todos_text(todos, "travel") == "No open todos tagged 'travel'."
+    assert commands.todos_text(todos, "shoping") == (
+        "There's no tag 'shoping'. Tags: shopping, travel."
+    )
+    assert "invalid" in commands.todos_text(todos, "a,b")
+
+
 def test_today(todos):
     todos.create("Buy milk", remind_at=at(SUNDAY, 17))
     todos.create("Water plants", SUNDAY)

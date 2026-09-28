@@ -16,8 +16,8 @@ def toolbox(conn, embedder, clock):
     )
 
 
-async def call(toolbox: Toolbox, name: str, **args) -> dict:
-    return json.loads(await toolbox.call(name, json.dumps(args)))
+async def call(toolbox: Toolbox, tool: str, **args) -> dict:
+    return json.loads(await toolbox.call(tool, json.dumps(args)))
 
 
 def test_schema_names():
@@ -32,6 +32,9 @@ def test_schema_names():
         "update_todo",
         "complete_todo",
         "delete_todo",
+        "create_tag",
+        "rename_tag",
+        "delete_tag",
         "update_profile",
     ]
 
@@ -43,6 +46,8 @@ async def test_create_todo_with_reminder_uses_local_time(toolbox, conn):
             "id": 1,
             "title": "Buy milk",
             "status": "open",
+            "priority": "none",
+            "tags": [],
             "due_period": "day",
             "due_start": "2026-09-27",
             "due_end": "2026-09-27",
@@ -54,6 +59,62 @@ async def test_create_todo_with_reminder_uses_local_time(toolbox, conn):
     }
     stored = conn.execute("SELECT remind_at FROM todos").fetchone()[0]
     assert stored == "2026-09-27T11:30:00+00:00"
+
+
+async def test_priority_and_tags(toolbox):
+    assert await call(toolbox, "create_tag", name="#Shopping") == {"created": "shopping"}
+    await call(toolbox, "create_tag", name="bills")
+    created = await call(
+        toolbox, "create_todo", title="Buy eggs", priority="high", tags=["shopping", "#Bills"]
+    )
+    todo = created["created"]
+    assert (todo["priority"], todo["tags"]) == ("high", ["bills", "shopping"])
+
+    updated = await call(toolbox, "update_todo", id=todo["id"], priority="none", tags=["bills"])
+    assert (updated["updated"]["priority"], updated["updated"]["tags"]) == ("none", ["bills"])
+    cleared = await call(toolbox, "update_todo", id=todo["id"], tags=[])
+    assert cleared["updated"]["tags"] == []
+
+    await call(toolbox, "update_todo", id=todo["id"], tags=["shopping"])
+    tagged = await call(toolbox, "list_todos", view="all", tag="shopping")
+    assert [t["title"] for t in tagged["todos"]] == ["Buy eggs"]
+    assert (await call(toolbox, "list_todos", view="all", tag="bills"))["todos"] == []
+
+
+async def test_tag_errors(toolbox):
+    await call(toolbox, "create_tag", name="shopping")
+    unknown = await call(toolbox, "create_todo", title="Buy eggs", tags=["shoping"])
+    assert unknown["error"] == "LookupError: There's no tag 'shoping'. Tags: shopping."
+    assert "already exists" in (await call(toolbox, "create_tag", name="Shopping"))["error"]
+    as_string = await call(toolbox, "create_todo", title="Buy eggs", tags="shopping")
+    assert as_string["error"] == "ValueError: tags must be a list of tag names"
+    bad_priority = await call(toolbox, "create_todo", title="Buy eggs", priority="urgent")
+    assert "priority must be one of none, low, medium, high" in bad_priority["error"]
+    missing = await call(toolbox, "list_todos", view="all", tag="travel")
+    assert missing["error"] == "LookupError: There's no tag 'travel'. Tags: shopping."
+
+
+async def test_rename_and_delete_tags(toolbox):
+    for name in ("groceries", "shopping", "travel"):
+        await call(toolbox, "create_tag", name=name)
+    first = await call(toolbox, "create_todo", title="Buy eggs", tags=["groceries"])
+    both = await call(toolbox, "create_todo", title="Buy milk", tags=["groceries", "shopping"])
+
+    merged = await call(toolbox, "rename_tag", name="groceries", new_name="shopping")
+    assert merged == {"renamed": "groceries", "to": "shopping", "merged": True}
+    for todo in (first, both):
+        listed = await call(toolbox, "list_todos", view="all", tag="shopping")
+        assert todo["created"]["id"] in [t["id"] for t in listed["todos"]]
+
+    renamed = await call(toolbox, "rename_tag", name="travel", new_name="Trips")
+    assert renamed == {"renamed": "travel", "to": "trips", "merged": False}
+    assert await call(toolbox, "delete_tag", name="shopping") == {
+        "deleted": "shopping",
+        "todos_untagged": 2,
+    }
+    assert toolbox.todos.tags.names() == ["trips"]
+    remaining = await call(toolbox, "list_todos", view="all")
+    assert [t["tags"] for t in remaining["todos"]] == [[], []]
 
 
 async def test_todo_lifecycle(toolbox):
@@ -85,7 +146,7 @@ async def test_errors_are_returned_to_the_llm(toolbox):
     missing = await call(toolbox, "complete_todo", id=7)
     assert missing["error"] == "LookupError: Todo 7 not found"
     assert "Unknown tool" in (await call(toolbox, "create_reminder"))["error"]
-    extra = await call(toolbox, "create_todo", title="x", priority="high")
+    extra = await call(toolbox, "create_todo", title="x", color="red")
     assert extra["error"].startswith("TypeError")
     assert (await call(toolbox, "list_todos"))["error"].startswith("TypeError")
     bad_date = await call(toolbox, "create_todo", title="x", due_date="next week")

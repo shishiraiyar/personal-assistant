@@ -18,15 +18,37 @@ that sends due reminders every 30 seconds without involving the LLM.
   5 PM" is a todo for today with a 17:00 reminder. When a reminder is due, the todo's title is
   sent to you as-is. The todo stays open until you say it's done, and completing or deleting
   it cancels its reminder.
+- **Priorities**: none, low, medium or high. Set only when you state one or use a clear word
+  like "urgent" (high) or "no rush" (low). Lists stay in date order; priority only orders todos
+  due on the same date.
+- **Tags**: labels like `shopping` or `work`, managed on their own ("create a travel tag",
+  "rename groceries to shopping", "delete the travel tag"). A tag stays until you delete it,
+  whatever happens to its todos. The assistant puts an existing tag on a todo when it clearly
+  fits, and only creates a new one when you name it. "What's on my shopping list?" filters by
+  tag.
 - **Commands** that skip the LLM:
   - `/today`: overdue todos and today's todos.
-  - `/todos`: all open todos, grouped.
+  - `/todos [tag]`: all open todos, grouped, or only those with a tag.
   - `/memories [query]`: recent memories, or a search.
+  - `/new`: start a new conversation (memories, profile and todos are kept).
 - Only messages from your Telegram user ID are answered. Only text messages are supported.
-- The last ~20 messages are kept as context, in memory only, so a restart clears them.
 
 Failures are reported, not hidden. If the embeddings API is down, memories can't be saved or
 searched and the assistant tells you so. Unexpected errors are sent to you on Telegram.
+
+## Conversation history and cost
+
+- The last 50 of your messages (each with the tool calls and reply it led to) and sent
+  reminders are kept as context. Past 50, the oldest 25 are dropped at once. History lives in
+  memory, so a restart clears it, and so does `/new`.
+- Each message you send is stamped with its local time, and the system prompt holds no clock.
+  Within a burst of messages, everything before your new message is identical to the previous
+  request, so the provider can serve it from its prompt cache at a much lower price.
+- Provider caches expire after a few minutes of inactivity, so the first message after a
+  pause pays full price for the whole history. Use `/new` when you switch to something
+  unrelated.
+- Claude models only cache when the request marks what to cache. If you use one through
+  LiteLLM, its `cache_control_injection_points` setting can add those markers.
 
 ## Setup
 
@@ -63,7 +85,8 @@ On the server:
    docker compose logs -f
    ```
 
-To update to the latest image: `docker compose pull && docker compose up -d`.
+To update to the latest image: `docker compose pull && docker compose up -d`. See
+[Upgrading](#upgrading) for what happens to the database.
 
 The database lives in `./data/assistant.db` next to `docker-compose.yml`. To run a locally built
 image instead, build it with the same tag:
@@ -85,16 +108,31 @@ uv run pytest
 uv run ruff check .
 ```
 
+## Upgrading
+
+The database records its schema version, and a new version of the app upgrades it
+automatically at startup:
+
+1. If the database is older than the app, a copy is saved to
+   `data/backups/assistant-before-schema-<version>-<date and time>.db` first. Backups are kept
+   until you delete them. If the copy can't be made, nothing is changed and the app stops.
+2. All pending migrations then run in a single transaction. If any of them fails, nothing is
+   changed, the app stops with the error, and the previous image still works with the
+   database.
+3. A database from a newer version of the app is refused, for example after going back to an
+   older image.
+
+To undo an upgrade that went wrong: stop the assistant, copy the backup over
+`data/assistant.db`, and run the previous image.
+
+Upgrading from v1 isn't supported: v2 replaced the `tasks` and `reminders` tables, so a v1
+database has to be deleted (which also deletes its memories).
+
 ## Things to know
 
 - **Embedding model**: every memory stores the model it was embedded with. If you change
   `EMBEDDING_MODEL` after memories exist, the assistant refuses to start, because there's no
   re-embedding yet.
-- **Schema**: tables are created on startup if they don't exist. There are no migrations, so
-  schema changes are made by hand.
-- **Upgrading from v1**: v2 replaced the `tasks` and `reminders` tables with `todos`. If your
-  database was created by v1, stop the assistant and delete `data/assistant.db` before
-  starting v2. This also deletes your memories.
 - **Missed reminders**: reminders that came due while the assistant was down are sent on the
   first check after it starts, with a note saying when they were due.
 - **Lockfile**: `uv.lock` isn't committed yet, so the Docker build resolves the latest
@@ -114,7 +152,7 @@ sqlite3 data/assistant.db ".backup 'backups/assistant-$(date +%F).db'"
 
 ## Roadmap
 
-- **v3**: recurring reminders, a cheap router in front of the main LLM, Done/Snooze buttons on
+- **v4**: recurring reminders, a cheap router in front of the main LLM, Done/Snooze buttons on
   reminders, voice notes.
-- **Later**: separate conversations using Telegram's threaded mode (topics in the private chat
-  with the bot), and a dedicated UI.
+- **Later**: forgetting the conversation after a pause, separate conversations using
+  Telegram's threaded mode (topics in the private chat with the bot), and a dedicated UI.

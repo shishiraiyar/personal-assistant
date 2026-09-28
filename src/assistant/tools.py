@@ -6,7 +6,7 @@ from assistant.memories import MAX_LIMIT, Memories
 from assistant.profile import MAX_LENGTH as PROFILE_MAX_LENGTH
 from assistant.profile import SECTIONS, Profile
 from assistant.timeutil import parse_date, parse_local_datetime, to_local_iso
-from assistant.todos import PERIODS, VIEWS, Todos
+from assistant.todos import PERIODS, PRIORITIES, VIEWS, Todos
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,18 @@ _REMIND_AT = {
     "description": "Local ISO-8601 datetime in the future, for example 2026-09-27T17:00. At that"
     " time the todo's title is sent to the user as-is.",
 }
+_PRIORITY = {
+    "type": "string",
+    "enum": list(PRIORITIES),
+    "description": "Only when the user states a priority or uses a clear word for it. Default"
+    " none.",
+}
+_TAGS = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": "Existing tag names only. Replaces all of the todo's tags.",
+}
+_TAG = {"type": "string", "description": "A tag name."}
 
 SCHEMAS = [
     _tool(
@@ -87,6 +99,8 @@ SCHEMAS = [
             "due_date": _DUE_DATE,
             "due_period": _DUE_PERIOD,
             "remind_at": _REMIND_AT,
+            "priority": _PRIORITY,
+            "tags": _TAGS,
         },
         ("title",),
     ),
@@ -95,21 +109,24 @@ SCHEMAS = [
         "List todos. today: due today or with a reminder today. this_week: due on a day this"
         " week or in this week (not this month's). this_month: anything due this month. all:"
         " every open todo, including undated ones. done: recently completed. Every view except"
-        " done also includes overdue todos, marked overdue.",
-        {"view": {"type": "string", "enum": list(VIEWS)}},
+        " done also includes overdue todos, marked overdue. With tag, only todos that have it.",
+        {"view": {"type": "string", "enum": list(VIEWS)}, "tag": _TAG},
         ("view",),
     ),
     _tool(
         "update_todo",
-        "Change a todo's title, due date or reminder. An empty string for due_date or remind_at"
-        " removes it. Setting remind_at again after a reminder was sent schedules a new one"
-        " (snooze).",
+        "Change a todo's title, due date, reminder, priority or tags. An empty string for"
+        " due_date or remind_at removes it. Setting remind_at again after a reminder was sent"
+        " schedules a new one (snooze). tags replaces the whole list, so include the tags that"
+        " still apply; an empty list removes them all.",
         {
             "id": _ID,
             "title": {"type": "string"},
             "due_date": _DUE_DATE,
             "due_period": _DUE_PERIOD,
             "remind_at": _REMIND_AT,
+            "priority": _PRIORITY,
+            "tags": _TAGS,
         },
         ("id",),
     ),
@@ -120,6 +137,26 @@ SCHEMAS = [
         ("id",),
     ),
     _tool("delete_todo", "Delete a todo and its reminder.", {"id": _ID}, ("id",)),
+    _tool(
+        "create_tag",
+        "Create a new tag. Only when the user names a tag that doesn't exist yet.",
+        {"name": _TAG},
+        ("name",),
+    ),
+    _tool(
+        "rename_tag",
+        "Rename a tag on every todo that has it. Renaming onto an existing tag merges the two."
+        " Only when the user asks.",
+        {"name": _TAG, "new_name": _TAG},
+        ("name", "new_name"),
+    ),
+    _tool(
+        "delete_tag",
+        "Delete a tag and remove it from every todo. The todos themselves are kept. Only when"
+        " the user asks.",
+        {"name": _TAG},
+        ("name",),
+    ),
     _tool(
         "update_profile",
         "Replace one block of the profile that is included with every message. The content"
@@ -188,17 +225,21 @@ class Toolbox:
         due_date: str | None = None,
         due_period: str | None = None,
         remind_at: str | None = None,
+        priority: str | None = None,
+        tags: list[str] | None = None,
     ) -> dict:
         todo = self.todos.create(
             title,
             due_date=parse_date(due_date) if due_date else None,
             due_period=due_period or None,
             remind_at=parse_local_datetime(remind_at, self.tz) if remind_at else None,
+            priority=priority or "none",
+            tags=_tag_list(tags) or (),
         )
         return {"created": self._todo(todo)}
 
-    async def _list_todos(self, view: str) -> dict:
-        return {"todos": [self._todo(todo) for todo in self.todos.list_view(view)]}
+    async def _list_todos(self, view: str, tag: str | None = None) -> dict:
+        return {"todos": [self._todo(todo) for todo in self.todos.list_view(view, tag or None)]}
 
     async def _update_todo(
         self,
@@ -207,6 +248,8 @@ class Toolbox:
         due_date: str | None = None,
         due_period: str | None = None,
         remind_at: str | None = None,
+        priority: str | None = None,
+        tags: list[str] | None = None,
     ) -> dict:
         todo = self.todos.update(
             int(id),
@@ -216,6 +259,8 @@ class Toolbox:
             clear_due=due_date == "",
             remind_at=parse_local_datetime(remind_at, self.tz) if remind_at else None,
             clear_reminder=remind_at == "",
+            priority=priority or None,
+            tags=_tag_list(tags),
         )
         return {"updated": self._todo(todo)}
 
@@ -226,6 +271,16 @@ class Toolbox:
         self.todos.delete(int(id))
         return {"deleted": int(id)}
 
+    async def _create_tag(self, name: str) -> dict:
+        return {"created": self.todos.tags.create(name)}
+
+    async def _rename_tag(self, name: str, new_name: str) -> dict:
+        return self.todos.tags.rename(name, new_name)
+
+    async def _delete_tag(self, name: str) -> dict:
+        tag = self.todos.tags.require(name)[1]
+        return {"deleted": tag, "todos_untagged": self.todos.tags.delete(tag)}
+
     async def _update_profile(self, section: str, content: str) -> dict:
         self.profile.update(section, content)
         return {"updated": section}
@@ -235,6 +290,8 @@ class Toolbox:
             "id": todo["id"],
             "title": todo["title"],
             "status": todo["status"],
+            "priority": todo["priority"],
+            "tags": todo["tags"],
             "due_period": todo["due_period"],
             "due_start": todo["due_start"],
             "due_end": todo["due_end"],
@@ -246,3 +303,10 @@ class Toolbox:
 
     def _local(self, value: str | None) -> str | None:
         return to_local_iso(value, self.tz)
+
+
+def _tag_list(tags: list[str] | None) -> list[str] | None:
+    # A bare string would otherwise be read one character at a time.
+    if tags is not None and not isinstance(tags, list):
+        raise ValueError("tags must be a list of tag names")
+    return tags

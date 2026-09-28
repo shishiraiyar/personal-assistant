@@ -1,7 +1,8 @@
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta, tzinfo
 
+from assistant.tags import Tags
 from assistant.timeutil import (
     format_local,
     from_iso,
@@ -13,14 +14,21 @@ from assistant.timeutil import (
 
 PERIODS = ("day", "week", "month")
 VIEWS = ("today", "this_week", "this_month", "all", "done")
+# Index = the stored value, so higher is more important.
+PRIORITIES = ("none", "low", "medium", "high")
 # The title is sent as the reminder message; this leaves room for the late note within
 # Telegram's 4096-character limit.
 MAX_TITLE_LENGTH = 4000
 DONE_LIMIT = 20
 
-_COLUMNS = "id, title, status, due_period, due_start, due_end, remind_at, reminded_at, completed_at"
+_COLUMNS = (
+    "id, title, status, priority, due_period, due_start, due_end, remind_at, reminded_at,"
+    " completed_at, (SELECT group_concat(tags.name, ',') FROM todo_tags"
+    " JOIN tags ON tags.id = todo_tags.tag_id WHERE todo_tags.todo_id = todos.id) AS tags"
+)
 _DUE_COLUMNS = ("due_period", "due_start", "due_end")
-_ORDER = "ORDER BY due_start IS NULL, due_start, remind_at IS NULL, remind_at, id"
+# Date first; priority only orders todos that share a date.
+_ORDER = "ORDER BY due_start IS NULL, due_start, priority DESC, remind_at IS NULL, remind_at, id"
 
 
 class Todos:
@@ -30,6 +38,7 @@ class Todos:
         self.conn = conn
         self.tz = tz
         self.clock = clock
+        self.tags = Tags(conn, clock)
 
     def today(self) -> date:
         return self.clock().astimezone(self.tz).date()
@@ -40,18 +49,23 @@ class Todos:
         due_date: date | None = None,
         due_period: str | None = None,
         remind_at: datetime | None = None,
+        priority: str = "none",
+        tags: Iterable[str] = (),
     ) -> dict:
         title = _require_title(title)
+        level = _priority(priority)
+        tag_ids = self.tags.ids_for(tags)
         if remind_at is not None:
             self._require_future(remind_at)
         due = self._due(due_date, due_period, remind_at)
         now = to_iso(self.clock())
         with self.conn:
             cursor = self.conn.execute(
-                "INSERT INTO todos (title, due_period, due_start, due_end, remind_at, created_at,"
-                " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (title, *due, _iso(remind_at), now, now),
+                "INSERT INTO todos (title, priority, due_period, due_start, due_end, remind_at,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (title, level, *due, _iso(remind_at), now, now),
             )
+            self._link(cursor.lastrowid, tag_ids)
         return self.get(cursor.lastrowid)
 
     def get(self, todo_id: int) -> dict:
@@ -72,7 +86,10 @@ class Todos:
         clear_due: bool = False,
         remind_at: datetime | None = None,
         clear_reminder: bool = False,
+        priority: str | None = None,
+        tags: Iterable[str] | None = None,
     ) -> dict:
+        """Change a todo. tags replaces the whole list; an empty list removes every tag."""
         if clear_due and (due_date is not None or due_period is not None):
             raise ValueError("Pass either a new due date or clear it, not both")
         if clear_reminder and remind_at is not None:
@@ -84,6 +101,9 @@ class Todos:
         changes: dict = {}
         if title is not None:
             changes["title"] = _require_title(title)
+        if priority is not None:
+            changes["priority"] = _priority(priority)
+        tag_ids = self.tags.ids_for(tags) if tags is not None else None
 
         reminder = from_iso(current["remind_at"]) if current["remind_at"] else None
         if clear_reminder:
@@ -105,14 +125,17 @@ class Todos:
         elif current["due_start"] is None and reminder is not None:
             changes.update(zip(_DUE_COLUMNS, self._due(None, None, reminder), strict=True))
 
-        if not changes:
+        if not changes and tag_ids is None:
             raise ValueError("Nothing to update")
+        changes["updated_at"] = to_iso(self.clock())
         assignments = ", ".join(f"{column} = ?" for column in changes)
         with self.conn:
             self.conn.execute(
-                f"UPDATE todos SET {assignments}, updated_at = ? WHERE id = ?",
-                (*changes.values(), to_iso(self.clock()), todo_id),
+                f"UPDATE todos SET {assignments} WHERE id = ?", (*changes.values(), todo_id)
             )
+            if tag_ids is not None:
+                self.conn.execute("DELETE FROM todo_tags WHERE todo_id = ?", (todo_id,))
+                self._link(todo_id, tag_ids)
         return self.get(todo_id)
 
     def complete(self, todo_id: int) -> dict:
@@ -133,15 +156,24 @@ class Todos:
                 "UPDATE todos SET deleted_at = ? WHERE id = ?", (to_iso(self.clock()), todo_id)
             )
 
-    def list_view(self, view: str) -> list[dict]:
-        """Open todos for a view, overdue ones included; or recently completed for "done"."""
+    def list_view(self, view: str, tag: str | None = None) -> list[dict]:
+        """Open todos for a view, overdue ones included; or recently completed for "done".
+        With tag, only todos that have that tag (LookupError if the tag doesn't exist)."""
         if view not in VIEWS:
             raise ValueError(f"view must be one of {', '.join(VIEWS)}")
+        tag_filter, tag_params = "", ()
+        if tag is not None:
+            tag_filter = (
+                " AND EXISTS (SELECT 1 FROM todo_tags"
+                " WHERE todo_tags.todo_id = todos.id AND todo_tags.tag_id = ?)"
+            )
+            tag_params = (self.tags.require(tag)[0],)
+
         if view == "done":
             rows = self.conn.execute(
                 f"SELECT {_COLUMNS} FROM todos WHERE deleted_at IS NULL AND status = 'done'"
-                " ORDER BY completed_at DESC, id DESC LIMIT ?",
-                (DONE_LIMIT,),
+                f"{tag_filter} ORDER BY completed_at DESC, id DESC LIMIT ?",
+                (*tag_params, DONE_LIMIT),
             ).fetchall()
             return [self._row(row) for row in rows]
 
@@ -169,8 +201,8 @@ class Todos:
             )
         rows = self.conn.execute(
             f"SELECT {_COLUMNS} FROM todos WHERE deleted_at IS NULL AND status = 'open'"
-            f"{where} {_ORDER}",
-            params,
+            f"{where}{tag_filter} {_ORDER}",
+            (*params, *tag_params),
         ).fetchall()
         return [self._row(row) for row in rows]
 
@@ -187,6 +219,12 @@ class Todos:
             self.conn.execute(
                 "UPDATE todos SET reminded_at = ? WHERE id = ?", (to_iso(now), todo_id)
             )
+
+    def _link(self, todo_id: int, tag_ids: list[int]) -> None:
+        self.conn.executemany(
+            "INSERT INTO todo_tags (todo_id, tag_id) VALUES (?, ?)",
+            [(todo_id, tag_id) for tag_id in tag_ids],
+        )
 
     def _due(
         self, due_date: date | None, due_period: str | None, remind_at: datetime | None
@@ -214,6 +252,8 @@ class Todos:
 
     def _row(self, row: sqlite3.Row) -> dict:
         todo = dict(row)
+        todo["priority"] = PRIORITIES[todo["priority"]]
+        todo["tags"] = sorted(todo["tags"].split(",")) if todo["tags"] else []
         todo["overdue"] = (
             todo["status"] == "open"
             and todo["due_end"] is not None
@@ -229,6 +269,12 @@ def _require_title(title: str) -> str:
     if len(title) > MAX_TITLE_LENGTH:
         raise ValueError(f"Todo title is longer than {MAX_TITLE_LENGTH} characters")
     return title
+
+
+def _priority(value: str) -> int:
+    if value not in PRIORITIES:
+        raise ValueError(f"priority must be one of {', '.join(PRIORITIES)}")
+    return PRIORITIES.index(value)
 
 
 def _iso(value: datetime | None) -> str | None:

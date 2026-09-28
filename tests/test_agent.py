@@ -51,8 +51,20 @@ def toolbox(conn, embedder, clock, profile):
     return Toolbox(Memories(conn, embedder, clock), Todos(conn, IST, clock), profile, IST)
 
 
-def make_agent(llm, toolbox, clock, history_messages=20) -> Agent:
-    return Agent(llm, "test-model", toolbox, toolbox.profile, IST, history_messages, clock)
+def make_agent(llm, toolbox, clock, history_messages=50) -> Agent:
+    return Agent(
+        llm,
+        "test-model",
+        toolbox,
+        toolbox.profile,
+        toolbox.todos.tags,
+        IST,
+        history_messages,
+        clock,
+    )
+
+
+STAMP = "[Sun 27 Sep 2026 14:00]"
 
 
 async def test_plain_reply(toolbox, clock):
@@ -65,9 +77,49 @@ async def test_plain_reply(toolbox, clock):
     assert request["tools"] == toolbox.schemas
     system, user = request["messages"]
     assert system["role"] == "system"
-    expected = "Current local time: Sunday 2026-09-27 14:00 (Asia/Kolkata, UTC+0530)"
-    assert expected in system["content"]
-    assert user == {"role": "user", "content": "hello"}
+    assert "All times are in Asia/Kolkata." in system["content"]
+    assert user == {"role": "user", "content": f"{STAMP} hello"}
+
+
+async def test_system_prompt_has_no_clock(toolbox, clock):
+    agent = make_agent(FakeLLM(), toolbox, clock)
+    before = agent.system_prompt()
+    clock.advance(hours=5, minutes=7)
+    assert agent.system_prompt() == before
+    assert "Current local time" not in before
+
+
+async def test_each_message_keeps_the_time_it_was_sent(toolbox, clock):
+    llm = FakeLLM(text_reply("one"), text_reply("two"))
+    agent = make_agent(llm, toolbox, clock)
+    await agent.reply("first")
+    clock.advance(hours=26, minutes=5)
+    await agent.reply("second")
+    messages = llm.requests[1]["messages"]
+    assert messages[1]["content"] == f"{STAMP} first"
+    assert messages[3]["content"] == "[Mon 28 Sep 2026 16:05] second"
+    # Everything before the new message is identical to the previous request, so a provider
+    # can serve it from its cache.
+    assert messages[:2] == llm.requests[0]["messages"]
+
+
+async def test_tags_are_in_every_prompt(toolbox, clock):
+    agent = make_agent(FakeLLM(), toolbox, clock)
+    assert "Existing tags: none yet\n" in agent.system_prompt()
+    toolbox.todos.tags.create("work")
+    toolbox.todos.tags.create("bills")
+    assert "Existing tags: bills, work\n" in agent.system_prompt()
+
+
+async def test_new_tag_is_visible_in_the_next_round(toolbox, clock):
+    llm = FakeLLM(
+        tool_reply(("create_tag", {"name": "travel"})),
+        text_reply("Created."),
+    )
+    agent = make_agent(llm, toolbox, clock)
+    await agent.reply("Make a travel tag")
+    assert "Existing tags: none yet" in llm.requests[0]["messages"][0]["content"]
+    assert "Existing tags: travel" in llm.requests[1]["messages"][0]["content"]
 
 
 async def test_profile_is_in_every_prompt(toolbox, clock, profile):
@@ -118,11 +170,25 @@ async def test_tool_calls_are_run_and_kept_in_history(toolbox, clock, conn):
 async def test_sent_reminders_are_added_to_the_history(toolbox, clock):
     llm = FakeLLM(text_reply("Nice, marked it done."))
     agent = make_agent(llm, toolbox, clock)
+    clock.advance(hours=3)
     agent.add_reminder_note({"id": 12, "title": "Buy milk"})
     await agent.reply("done")
     _, note, user = llm.requests[0]["messages"]
-    assert note == {"role": "assistant", "content": "Sent reminder for todo 12: Buy milk"}
-    assert user == {"role": "user", "content": "done"}
+    assert note == {
+        "role": "assistant",
+        "content": "Sent reminder at 17:00 on Sun 27 Sep 2026 for todo 12: Buy milk",
+    }
+    assert user == {"role": "user", "content": "[Sun 27 Sep 2026 17:00] done"}
+
+
+async def test_reset_starts_a_new_conversation(toolbox, clock):
+    llm = FakeLLM(text_reply("one"), text_reply("two"))
+    agent = make_agent(llm, toolbox, clock)
+    await agent.reply("first")
+    agent.reset()
+    assert agent.history() == []
+    await agent.reply("second")
+    assert [m["role"] for m in llm.requests[1]["messages"]] == ["system", "user"]
 
 
 async def test_tool_errors_go_back_to_the_llm(toolbox, clock, embedder):
@@ -159,27 +225,41 @@ async def test_no_choices_is_an_error(toolbox, clock):
         await agent.reply("hello")
 
 
-async def test_history_is_trimmed_by_whole_turns(toolbox, clock):
-    llm = FakeLLM(
-        text_reply("one"),
-        text_reply("two"),
-        tool_reply(LIST),
-        text_reply("three"),
-    )
+async def test_history_counts_items_and_drops_the_oldest_half_past_the_limit(toolbox, clock):
+    replies = [text_reply(str(i)) for i in range(1, 5)]
+    llm = FakeLLM(replies[0], tool_reply(LIST), *replies[1:], text_reply("5"))
     agent = make_agent(llm, toolbox, clock, history_messages=4)
+    await agent.reply("m1")
+    await agent.reply("m2")  # a tool call plus its reply: still one item
+    agent.add_reminder_note({"id": 1, "title": "Buy milk"})
+    await agent.reply("m3")
+    assert len(agent._turns) == 4
+    assert [m["role"] for m in agent.history()] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+
+    # The 5th item goes past the limit of 4, so the oldest 2 are dropped in one go.
+    await agent.reply("m4")
+    assert len(agent._turns) == 3
+    assert agent.history()[0]["content"].startswith("Sent reminder")
+
+    # Growing back to the limit doesn't drop anything, so the start stays the same.
+    await agent.reply("m5")
+    assert len(agent._turns) == 4
+    assert agent.history()[0]["content"].startswith("Sent reminder")
+
+
+async def test_history_limit_of_one(toolbox, clock):
+    llm = FakeLLM(text_reply("one"), text_reply("two"))
+    agent = make_agent(llm, toolbox, clock, history_messages=1)
     await agent.reply("first")
     await agent.reply("second")
-    assert [m["content"] for m in agent.history()] == ["first", "one", "second", "two"]
-
-    # The latest turn has 4 messages, so both older turns are dropped.
-    await agent.reply("third")
-    history = agent.history()
-    assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
-    assert history[0]["content"] == "third"
-
-
-async def test_latest_turn_is_kept_even_if_longer_than_the_limit(toolbox, clock):
-    llm = FakeLLM(tool_reply(LIST, LIST), text_reply("done"))
-    agent = make_agent(llm, toolbox, clock, history_messages=2)
-    await agent.reply("go")
-    assert len(agent.history()) == 5
+    assert [m["content"] for m in agent.history()] == [f"{STAMP} second", "two"]

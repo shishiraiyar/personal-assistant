@@ -24,7 +24,7 @@ def test_defaults_for_optional_values():
     assert config.telegram_allowed_user_id == 42
     assert config.timezone == ZoneInfo("Asia/Kolkata")
     assert config.db_path == "/data/assistant.db"
-    assert config.history_messages == 20
+    assert config.history_messages == 50
 
 
 def test_optional_values_can_be_overridden():

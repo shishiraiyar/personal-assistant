@@ -19,9 +19,13 @@ def today_text(todos: Todos) -> str:
     return _render(groups, todos.tz, todos.today()) or "Nothing for today."
 
 
-def todos_text(todos: Todos) -> str:
-    """All open todos, each in the first group it belongs to."""
-    open_todos = todos.list_view("all")
+def todos_text(todos: Todos, tag: str = "") -> str:
+    """All open todos, each in the first group it belongs to; only one tag's todos if given."""
+    try:
+        name = todos.tags.require(tag)[1] if tag.strip() else None
+    except (LookupError, ValueError) as e:
+        return str(e)
+    open_todos = todos.list_view("all", name)
     groups = [("Overdue", [todo for todo in open_todos if todo["overdue"]])]
     placed = {todo["id"] for todo in groups[0][1]}
     for label, view in (
@@ -29,7 +33,7 @@ def todos_text(todos: Todos) -> str:
         ("This week", "this_week"),
         ("This month", "this_month"),
     ):
-        ids = {todo["id"] for todo in todos.list_view(view)} - placed
+        ids = {todo["id"] for todo in todos.list_view(view, name)} - placed
         groups.append((label, [todo for todo in open_todos if todo["id"] in ids]))
         placed |= ids
     rest = [todo for todo in open_todos if todo["id"] not in placed]
@@ -37,7 +41,8 @@ def todos_text(todos: Todos) -> str:
     groups.append(
         ("No date", [todo for todo in rest if not (todo["due_start"] or todo["remind_at"])])
     )
-    return _render(groups, todos.tz, todos.today()) or "No open todos."
+    empty = f"No open todos tagged '{name}'." if name else "No open todos."
+    return _render(groups, todos.tz, todos.today()) or empty
 
 
 async def memories_text(memories: Memories, query: str) -> str:
@@ -53,6 +58,8 @@ async def memories_text(memories: Memories, query: str) -> str:
 
 def format_todo(todo: dict, tz: tzinfo, today: date) -> str:
     details = []
+    if todo["priority"] != "none":
+        details.append(todo["priority"])
     if todo["due_start"]:
         start = date.fromisoformat(todo["due_start"])
         if todo["due_period"] == "week":
@@ -66,7 +73,8 @@ def format_todo(todo: dict, tz: tzinfo, today: date) -> str:
         when = f"{at:%H:%M}" if at.date() == today else f"{at:%a %d %b %H:%M}"
         details.append(f"reminder {when}" + (", sent" if todo["reminded_at"] else ""))
     suffix = f" ({'; '.join(details)})" if details else ""
-    return f"- {todo['title']}{suffix} [#{todo['id']}]"
+    tags = "".join(f" #{tag}" for tag in todo["tags"])
+    return f"- {todo['title']}{suffix}{tags} [#{todo['id']}]"
 
 
 def _render(groups: list[tuple[str, list[dict]]], tz: tzinfo, today: date) -> str:

@@ -41,7 +41,7 @@ The main LLM handles:
 - Searching existing memories when relevant
 - Creating, updating, and deleting memories
 - Keeping a small profile (who the assistant is, who I am) up to date
-- Creating and managing todos, including their reminders
+- Creating and managing todos, including their reminders, priorities and tags
 
 The application handles the actual structured state and scheduling.
 
@@ -123,6 +123,8 @@ title
 status              open | done
 due period          a day, a Monday–Sunday week, a calendar month, or none
 reminder time       optional
+priority            none | low | medium | high
+tags                zero or more, from the tag list
 ```
 
 Examples:
@@ -134,14 +136,17 @@ Examples:
 | Renew my passport this week | due this week |
 | Pay rent this month | due this month |
 | Learn Rust someday | no due date |
+| Urgent: call the bank tomorrow | due tomorrow, high priority |
 
 "What do I need to do today?" shows todos due today and todos with a reminder today. Todos due this week or this month don't show up there, but overdue todos show up everywhere.
+
+A todo has a priority only when I state one or use a clear word for it ("urgent", "no rush"). Lists stay in date order; priority only orders todos due on the same date.
 
 Tools:
 
 ```text
-create_todo(title, due_date?, due_period?, remind_at?)
-list_todos(view)              today | this_week | this_month | all | done
+create_todo(title, due_date?, due_period?, remind_at?, priority?, tags?)
+list_todos(view, tag?)        today | this_week | this_month | all | done
 update_todo(id, ...)
 complete_todo(id)
 delete_todo(id)
@@ -152,6 +157,18 @@ Todos and memories are intentionally separate.
 A todo represents something that needs to be done. A memory represents information worth retaining.
 
 Completing a todo does not automatically require modifying memory.
+
+### Tags
+
+Tags are their own list, independent of todos. A tag exists from when it is created until it is deleted, whatever happens to the todos that use it.
+
+```text
+create_tag(name)
+rename_tag(name, new_name)    renaming onto an existing tag merges the two
+delete_tag(name)              also removes it from every todo; the todos are kept
+```
+
+The list of tags is part of the system prompt, so the assistant can reuse `shopping` for "buy eggs" without looking anything up. It puts an existing tag on a todo when the tag clearly fits, and only creates a new tag when I name one. A todo can only use tags that exist, which also keeps typos like `shoping` out.
 
 ### Reminders
 
@@ -199,9 +216,11 @@ The default context should remain small:
 ```text
 System instructions
 + profile (two short blocks)
-+ current date/time
-+ recent conversation
++ tag list
++ recent conversation, each of my messages stamped with the time it was sent
 ```
+
+The system prompt holds no clock and changes only when the profile or the tag list changes. Everything before my newest message is therefore identical from one message to the next, so the LLM provider can serve it from its prompt cache. The recent conversation keeps my last 50 messages (with the replies they led to) and sent reminders; past that, the oldest half is dropped at once. `/new` starts a fresh conversation.
 
 Memories are not dumped into every prompt. The profile is the only part of memory that is always included, and it is kept deliberately small.
 

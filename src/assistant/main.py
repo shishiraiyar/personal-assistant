@@ -26,7 +26,10 @@ def main() -> None:
     except ConfigError as e:
         sys.exit(f"Configuration error: {e}")
 
-    conn = db.connect(config.db_path)
+    try:
+        conn = db.connect(config.db_path, config.timezone)
+    except db.MigrationError as e:
+        sys.exit(f"Database error: {e}")
     embedder = Embedder(config.embedding_base_url, config.embedding_api_key, config.embedding_model)
     memories = Memories(conn, embedder)
     if other := memories.count_other_models():
@@ -40,7 +43,15 @@ def main() -> None:
     profile = Profile(conn)
     toolbox = Toolbox(memories, todos, profile, config.timezone)
     llm = AsyncOpenAI(base_url=config.llm_base_url, api_key=config.llm_api_key, timeout=120)
-    agent = Agent(llm, config.llm_model, toolbox, profile, config.timezone, config.history_messages)
+    agent = Agent(
+        llm,
+        config.llm_model,
+        toolbox,
+        profile,
+        todos.tags,
+        config.timezone,
+        config.history_messages,
+    )
     TelegramBot(
         config.telegram_bot_token, config.telegram_allowed_user_id, agent, todos, memories
     ).run()

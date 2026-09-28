@@ -23,8 +23,9 @@ TELEGRAM_LIMIT = 4096
 
 COMMANDS = [
     BotCommand("today", "Overdue and today's todos"),
-    BotCommand("todos", "All open todos"),
+    BotCommand("todos", "All open todos, or one tag's: /todos <tag>"),
     BotCommand("memories", "Recent memories, or search: /memories <query>"),
+    BotCommand("new", "Start a new conversation"),
 ]
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,7 @@ class TelegramBot:
         self.app.add_handler(CommandHandler("today", self._on_today, filters=user))
         self.app.add_handler(CommandHandler("todos", self._on_todos, filters=user))
         self.app.add_handler(CommandHandler("memories", self._on_memories, filters=user))
+        self.app.add_handler(CommandHandler("new", self._on_new, filters=user))
         self.app.add_handler(MessageHandler(user & filters.TEXT, self._on_text))
         self.app.add_handler(MessageHandler(user & ~filters.TEXT, self._on_other))
         self.app.add_error_handler(self._on_error)
@@ -83,11 +85,16 @@ class TelegramBot:
         await self._reply(update, commands.today_text(self.todos))
 
     async def _on_todos(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        await self._reply(update, commands.todos_text(self.todos))
+        tag = " ".join(context.args or [])
+        await self._reply(update, commands.todos_text(self.todos, tag))
 
     async def _on_memories(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = " ".join(context.args or [])
         await self._reply(update, await commands.memories_text(self.memories, query))
+
+    async def _on_new(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        self.agent.reset()
+        await self._reply(update, "Started a new conversation.")
 
     async def _on_other(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("I can only handle text messages for now.")
