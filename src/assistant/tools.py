@@ -55,6 +55,12 @@ _TAGS = {
     "description": "Existing tag names only. Replaces all of the todo's tags.",
 }
 _TAG = {"type": "string", "description": "A tag name."}
+_FILTER = {
+    "type": "string",
+    "description": "Space-separated tag terms that must all match. 'work': has the tag."
+    " '!work': doesn't have it (untagged todos count). For example '!work' for everything"
+    " except work (e.g. personal todos when there's no personal tag), or 'shopping !work'.",
+}
 
 SCHEMAS = [
     _tool(
@@ -109,8 +115,9 @@ SCHEMAS = [
         "List todos. today: due today or with a reminder today. this_week: due on a day this"
         " week or in this week (not this month's). this_month: anything due this month. all:"
         " every open todo, including undated ones. done: recently completed. Every view except"
-        " done also includes overdue todos, marked overdue. With tag, only todos that have it.",
-        {"view": {"type": "string", "enum": list(VIEWS)}, "tag": _TAG},
+        " done also includes overdue todos, marked overdue. With filter, only todos matching"
+        " it.",
+        {"view": {"type": "string", "enum": list(VIEWS)}, "filter": _FILTER},
         ("view",),
     ),
     _tool(
@@ -238,8 +245,8 @@ class Toolbox:
         )
         return {"created": self._todo(todo)}
 
-    async def _list_todos(self, view: str, tag: str | None = None) -> dict:
-        return {"todos": [self._todo(todo) for todo in self.todos.list_view(view, tag or None)]}
+    async def _list_todos(self, view: str, filter: str | None = None) -> dict:
+        return {"todos": [self._todo(todo) for todo in self.todos.list_view(view, filter)]}
 
     async def _update_todo(
         self,

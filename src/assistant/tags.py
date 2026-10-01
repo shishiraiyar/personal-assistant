@@ -1,6 +1,7 @@
 import sqlite3
 import unicodedata
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime
 
 from assistant.timeutil import to_iso, utcnow
@@ -100,6 +101,39 @@ class Tags:
     def describe(self) -> str:
         return ", ".join(self.names()) or "none yet"
 
+    def parse_filter(self, text: str) -> "TagFilter":
+        """Parse a filter like "shopping !work": every term must match. "tag" means the todo
+        has the tag; "!tag" means it doesn't (untagged todos match). Unknown tags raise
+        LookupError, malformed terms ValueError."""
+        terms = []
+        for term in text.split():
+            negated = term.startswith("!")
+            name = term[1:] if negated else term
+            if negated and not name:
+                raise ValueError("'!' must be directly followed by a tag, like !work")
+            terms.append((negated, *self.require(name)))
+        return TagFilter(tuple(terms))
+
     def _find(self, tag: str) -> int | None:
         row = self.conn.execute("SELECT id FROM tags WHERE name = ?", (tag,)).fetchone()
         return row[0] if row else None
+
+
+@dataclass(frozen=True)
+class TagFilter:
+    # (negated, tag id, tag name) for each term; all must hold.
+    terms: tuple[tuple[bool, int, str], ...]
+
+    def __str__(self) -> str:
+        return " ".join(("!" if negated else "") + name for negated, _, name in self.terms)
+
+    def sql(self) -> tuple[str, tuple[int, ...]]:
+        """A condition to append to a WHERE clause over todos, and its parameters."""
+        has_tag = (
+            "EXISTS (SELECT 1 FROM todo_tags"
+            " WHERE todo_tags.todo_id = todos.id AND todo_tags.tag_id = ?)"
+        )
+        condition = "".join(
+            f" AND {'NOT ' if negated else ''}{has_tag}" for negated, _, _ in self.terms
+        )
+        return condition, tuple(tag_id for _, tag_id, _ in self.terms)

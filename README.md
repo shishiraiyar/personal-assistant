@@ -24,11 +24,14 @@ that sends due reminders every 30 seconds without involving the LLM.
 - **Tags**: labels like `shopping` or `work`, managed on their own ("create a travel tag",
   "rename groceries to shopping", "delete the travel tag"). A tag stays until you delete it,
   whatever happens to its todos. The assistant puts an existing tag on a todo when it clearly
-  fits, and only creates a new one when you name it. "What's on my shopping list?" filters by
-  tag.
+  fits, and only creates a new one when you name it.
+- **Tag filters**: space-separated terms that must all match. `work` means the todo has the
+  tag; `!work` means it doesn't, and untagged todos count. For example `!work` for everything
+  except work, or `shopping !work`. The assistant uses the same filters, so "what's on my
+  shopping list?" or "my personal todos" (as `!work`) work too.
 - **Commands** that skip the LLM:
-  - `/today`: overdue todos and today's todos.
-  - `/todos [tag]`: all open todos, grouped, or only those with a tag.
+  - `/today [filter]`: overdue todos and today's todos, e.g. `/today !work`.
+  - `/todos [filter]`: all open todos, grouped, e.g. `/todos shopping !work`.
   - `/memories [query]`: recent memories, or a search.
   - `/new`: start a new conversation (memories, profile and todos are kept).
 - Only messages from your Telegram user ID are answered. Only text messages are supported.
@@ -154,5 +157,6 @@ sqlite3 data/assistant.db ".backup 'backups/assistant-$(date +%F).db'"
 
 - **v4**: recurring reminders, a cheap router in front of the main LLM, Done/Snooze buttons on
   reminders, voice notes.
-- **Later**: forgetting the conversation after a pause, separate conversations using
-  Telegram's threaded mode (topics in the private chat with the bot), and a dedicated UI.
+- **Later**: boolean tag filters (`||` and parentheses), forgetting the conversation after a
+  pause, separate conversations using Telegram's threaded mode (topics in the private chat
+  with the bot), and a dedicated UI.

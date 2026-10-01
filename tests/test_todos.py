@@ -101,6 +101,41 @@ def test_filter_by_tag(todos, clock):
         todos.list_view("all", "travel")
 
 
+def test_negated_filter_includes_untagged_todos(todos):
+    for name in ("work", "shopping", "errands"):
+        todos.tags.create(name)
+    todos.create("Report", SUNDAY, tags=["work"])
+    todos.create("Expenses", tags=["work", "errands"])
+    todos.create("Buy eggs", tags=["shopping"])
+    todos.create("Post letter", tags=["errands"])
+    todos.create("Call mum", SUNDAY)
+    done = todos.create("Old report", tags=["work"])
+    personal_done = todos.create("Old groceries", tags=["shopping"])
+    todos.complete(done["id"])
+    todos.complete(personal_done["id"])
+
+    assert titles(todos.list_view("all", "!work")) == ["Call mum", "Buy eggs", "Post letter"]
+    assert titles(todos.list_view("today", "!work")) == ["Call mum"]
+    assert titles(todos.list_view("done", "!work")) == ["Old groceries"]
+    assert titles(todos.list_view("all", "!work !errands")) == ["Call mum", "Buy eggs"]
+    assert titles(todos.list_view("all", "errands !work")) == ["Post letter"]
+    assert titles(todos.list_view("all", "  !#Work   shopping ")) == ["Buy eggs"]
+    assert todos.list_view("all", "work !work") == []
+    assert len(todos.list_view("all", "")) == len(todos.list_view("all")) == 5
+
+
+def test_invalid_filters(todos):
+    todos.tags.create("work")
+    with pytest.raises(ValueError, match="directly followed by a tag"):
+        todos.list_view("all", "! work")
+    with pytest.raises(ValueError, match="invalid"):
+        todos.list_view("all", "!!work")
+    with pytest.raises(ValueError, match="invalid"):
+        todos.list_view("all", "work || home")
+    with pytest.raises(LookupError, match="There's no tag 'travel'. Tags: work."):
+        todos.list_view("all", "!travel")
+
+
 @pytest.fixture
 def wednesday(conn):
     return Todos(conn, IST, FakeClock(WEDNESDAY))

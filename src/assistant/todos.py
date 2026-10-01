@@ -156,23 +156,17 @@ class Todos:
                 "UPDATE todos SET deleted_at = ? WHERE id = ?", (to_iso(self.clock()), todo_id)
             )
 
-    def list_view(self, view: str, tag: str | None = None) -> list[dict]:
+    def list_view(self, view: str, tag_filter: str | None = None) -> list[dict]:
         """Open todos for a view, overdue ones included; or recently completed for "done".
-        With tag, only todos that have that tag (LookupError if the tag doesn't exist)."""
+        tag_filter is a filter like "shopping !work" (see Tags.parse_filter)."""
         if view not in VIEWS:
             raise ValueError(f"view must be one of {', '.join(VIEWS)}")
-        tag_filter, tag_params = "", ()
-        if tag is not None:
-            tag_filter = (
-                " AND EXISTS (SELECT 1 FROM todo_tags"
-                " WHERE todo_tags.todo_id = todos.id AND todo_tags.tag_id = ?)"
-            )
-            tag_params = (self.tags.require(tag)[0],)
+        tag_where, tag_params = self.tags.parse_filter(tag_filter or "").sql()
 
         if view == "done":
             rows = self.conn.execute(
                 f"SELECT {_COLUMNS} FROM todos WHERE deleted_at IS NULL AND status = 'done'"
-                f"{tag_filter} ORDER BY completed_at DESC, id DESC LIMIT ?",
+                f"{tag_where} ORDER BY completed_at DESC, id DESC LIMIT ?",
                 (*tag_params, DONE_LIMIT),
             ).fetchall()
             return [self._row(row) for row in rows]
@@ -201,7 +195,7 @@ class Todos:
             )
         rows = self.conn.execute(
             f"SELECT {_COLUMNS} FROM todos WHERE deleted_at IS NULL AND status = 'open'"
-            f"{where}{tag_filter} {_ORDER}",
+            f"{where}{tag_where} {_ORDER}",
             (*params, *tag_params),
         ).fetchall()
         return [self._row(row) for row in rows]

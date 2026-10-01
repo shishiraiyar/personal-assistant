@@ -146,7 +146,7 @@ Tools:
 
 ```text
 create_todo(title, due_date?, due_period?, remind_at?, priority?, tags?)
-list_todos(view, tag?)        today | this_week | this_month | all | done
+list_todos(view, filter?)     today | this_week | this_month | all | done
 update_todo(id, ...)
 complete_todo(id)
 delete_todo(id)
@@ -169,6 +169,8 @@ delete_tag(name)              also removes it from every todo; the todos are kep
 ```
 
 The list of tags is part of the system prompt, so the assistant can reuse `shopping` for "buy eggs" without looking anything up. It puts an existing tag on a todo when the tag clearly fits, and only creates a new tag when I name one. A todo can only use tags that exist, which also keeps typos like `shoping` out.
+
+Lists can be filtered by tag with space-separated terms that must all match: `work` means a todo has the tag, `!work` means it doesn't (untagged todos count). `!work` separates personal todos from work ones. The same filters work in `/today` and `/todos`. Boolean `||` and parentheses can be added on top later without changing what today's filters mean.
 
 ### Reminders
 

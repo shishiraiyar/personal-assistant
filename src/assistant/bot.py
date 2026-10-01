@@ -22,8 +22,8 @@ from assistant.todos import Todos
 TELEGRAM_LIMIT = 4096
 
 COMMANDS = [
-    BotCommand("today", "Overdue and today's todos"),
-    BotCommand("todos", "All open todos, or one tag's: /todos <tag>"),
+    BotCommand("today", "Today's todos; filter like !work"),
+    BotCommand("todos", "All open todos; filter like shopping !work"),
     BotCommand("memories", "Recent memories, or search: /memories <query>"),
     BotCommand("new", "Start a new conversation"),
 ]
@@ -82,11 +82,12 @@ class TelegramBot:
         await self._reply(update, await self.agent.reply(update.message.text))
 
     async def _on_today(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        await self._reply(update, commands.today_text(self.todos))
+        tag_filter = " ".join(context.args or [])
+        await self._reply(update, commands.today_text(self.todos, tag_filter))
 
     async def _on_todos(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        tag = " ".join(context.args or [])
-        await self._reply(update, commands.todos_text(self.todos, tag))
+        tag_filter = " ".join(context.args or [])
+        await self._reply(update, commands.todos_text(self.todos, tag_filter))
 
     async def _on_memories(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = " ".join(context.args or [])

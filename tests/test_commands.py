@@ -43,20 +43,46 @@ def test_priority_and_tags_are_shown(todos):
     )
 
 
-def test_todos_for_one_tag(todos):
+def test_todos_with_a_filter(todos):
     todos.tags.create("shopping")
     todos.tags.create("travel")
+    todos.tags.create("work")
     todos.create("Buy milk", SUNDAY, tags=["shopping"])
     todos.create("Buy eggs", tags=["shopping"])
     todos.create("Book flights", SUNDAY)
+    todos.create("Report", SUNDAY, tags=["work"])
     assert commands.todos_text(todos, "#Shopping") == (
         "Today\n- Buy milk #shopping [#1]\n\nNo date\n- Buy eggs #shopping [#2]"
     )
-    assert commands.todos_text(todos, "travel") == "No open todos tagged 'travel'."
+    assert commands.todos_text(todos, "!work") == (
+        "Today\n"
+        "- Buy milk #shopping [#1]\n"
+        "- Book flights [#3]\n"
+        "\n"
+        "No date\n"
+        "- Buy eggs #shopping [#2]"
+    )
+    assert commands.todos_text(todos, "travel") == "No open todos matching 'travel'."
+    assert commands.todos_text(todos, "#Shopping  !#Work !shopping") == (
+        "No open todos matching 'shopping !work !shopping'."
+    )
     assert commands.todos_text(todos, "shoping") == (
-        "There's no tag 'shoping'. Tags: shopping, travel."
+        "There's no tag 'shoping'. Tags: shopping, travel, work."
     )
     assert "invalid" in commands.todos_text(todos, "a,b")
+    assert "directly followed by a tag" in commands.todos_text(todos, "! work")
+
+
+def test_today_with_a_filter(todos):
+    todos.tags.create("work")
+    todos.create("Report", SUNDAY, tags=["work"])
+    todos.create("Call mum", SUNDAY)
+    todos.create("Gym", date(2026, 9, 28))
+    assert commands.today_text(todos, "!work") == "Today\n- Call mum [#2]"
+    assert commands.today_text(todos, "work") == "Today\n- Report #work [#1]"
+    todos.complete(2)
+    assert commands.today_text(todos, "!work") == "Nothing for today matching '!work'."
+    assert commands.today_text(todos, "!travel") == "There's no tag 'travel'. Tags: work."
 
 
 def test_today(todos):

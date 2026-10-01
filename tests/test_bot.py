@@ -80,6 +80,7 @@ def test_commands_are_registered_and_skip_the_llm(bot, monkeypatch):
     }
     assert registered == {command.command for command in COMMANDS}
     assert handler_for(bot, message(bot, 42, "/today")).callback == bot._on_today
+    assert handler_for(bot, message(bot, 42, "/today !work")).callback == bot._on_today
     assert handler_for(bot, message(bot, 42, "/todos shopping")).callback == bot._on_todos
     assert handler_for(bot, message(bot, 42, "/memories jazz")).callback == bot._on_memories
     assert handler_for(bot, message(bot, 42, "/new")).callback == bot._on_new
@@ -99,17 +100,21 @@ async def test_command_replies(bot):
 
     update = SimpleNamespace(message=SimpleNamespace(reply_text=reply_text))
     bot.todos.tags.create("travel")
-    await bot._on_today(update, None)
+    await bot._on_today(update, SimpleNamespace(args=[]))
+    await bot._on_today(update, SimpleNamespace(args=["!travel"]))
     await bot._on_todos(update, SimpleNamespace(args=[]))
     await bot._on_todos(update, SimpleNamespace(args=["travel"]))
+    await bot._on_todos(update, SimpleNamespace(args=["!travel"]))
     await bot._on_todos(update, SimpleNamespace(args=["trips"]))
     await bot._on_memories(update, SimpleNamespace(args=["jazz"]))
     await bot._on_memories(update, SimpleNamespace(args=[]))
     await bot._on_new(update, None)
     assert replies == [
         "Nothing for today.",
+        "Nothing for today matching '!travel'.",
         "No open todos.",
-        "No open todos tagged 'travel'.",
+        "No open todos matching 'travel'.",
+        "No open todos matching '!travel'.",
         "There's no tag 'trips'. Tags: travel.",
         "No memories match that.",
         "No memories yet.",

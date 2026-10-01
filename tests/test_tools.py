@@ -76,9 +76,21 @@ async def test_priority_and_tags(toolbox):
     assert cleared["updated"]["tags"] == []
 
     await call(toolbox, "update_todo", id=todo["id"], tags=["shopping"])
-    tagged = await call(toolbox, "list_todos", view="all", tag="shopping")
+    tagged = await call(toolbox, "list_todos", view="all", filter="shopping")
     assert [t["title"] for t in tagged["todos"]] == ["Buy eggs"]
-    assert (await call(toolbox, "list_todos", view="all", tag="bills"))["todos"] == []
+    assert (await call(toolbox, "list_todos", view="all", filter="bills"))["todos"] == []
+
+
+async def test_negated_filter(toolbox):
+    await call(toolbox, "create_tag", name="work")
+    await call(toolbox, "create_todo", title="Report", tags=["work"])
+    await call(toolbox, "create_todo", title="Call mum")
+    personal = await call(toolbox, "list_todos", view="all", filter="!work")
+    assert [t["title"] for t in personal["todos"]] == ["Call mum"]
+    work = await call(toolbox, "list_todos", view="all", filter="work")
+    assert [t["title"] for t in work["todos"]] == ["Report"]
+    lone = await call(toolbox, "list_todos", view="all", filter="! work")
+    assert lone["error"].startswith("ValueError: '!' must be directly followed by a tag")
 
 
 async def test_tag_errors(toolbox):
@@ -90,8 +102,10 @@ async def test_tag_errors(toolbox):
     assert as_string["error"] == "ValueError: tags must be a list of tag names"
     bad_priority = await call(toolbox, "create_todo", title="Buy eggs", priority="urgent")
     assert "priority must be one of none, low, medium, high" in bad_priority["error"]
-    missing = await call(toolbox, "list_todos", view="all", tag="travel")
+    missing = await call(toolbox, "list_todos", view="all", filter="travel")
     assert missing["error"] == "LookupError: There's no tag 'travel'. Tags: shopping."
+    old_option = await call(toolbox, "list_todos", view="all", tag="shopping")
+    assert old_option["error"].startswith("TypeError")
 
 
 async def test_rename_and_delete_tags(toolbox):
@@ -103,7 +117,7 @@ async def test_rename_and_delete_tags(toolbox):
     merged = await call(toolbox, "rename_tag", name="groceries", new_name="shopping")
     assert merged == {"renamed": "groceries", "to": "shopping", "merged": True}
     for todo in (first, both):
-        listed = await call(toolbox, "list_todos", view="all", tag="shopping")
+        listed = await call(toolbox, "list_todos", view="all", filter="shopping")
         assert todo["created"]["id"] in [t["id"] for t in listed["todos"]]
 
     renamed = await call(toolbox, "rename_tag", name="travel", new_name="Trips")

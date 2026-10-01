@@ -102,6 +102,38 @@ def test_delete_untags_todos_but_keeps_them(conn, clock):
         todos.tags.delete("travel")
 
 
+def test_parse_filter(tags):
+    for name in ("work", "shopping"):
+        tags.create(name)
+    parsed = tags.parse_filter("  #Shopping   !#Work ")
+    assert str(parsed) == "shopping !work"
+    assert [(negated, name) for negated, _, name in parsed.terms] == [
+        (False, "shopping"),
+        (True, "work"),
+    ]
+    assert tags.parse_filter("").terms == ()
+    assert tags.parse_filter("   ").terms == ()
+    assert tags.parse_filter("").sql() == ("", ())
+
+
+@pytest.mark.parametrize(
+    ("text", "error", "match"),
+    [
+        ("!", ValueError, "directly followed by a tag"),
+        ("! work", ValueError, "directly followed by a tag"),
+        ("!!work", ValueError, "invalid"),
+        ("work && shopping", ValueError, "invalid"),
+        ("(work)", ValueError, "invalid"),
+        ("!travel", LookupError, "There's no tag 'travel'. Tags: shopping, work."),
+    ],
+)
+def test_invalid_filters(tags, text, error, match):
+    tags.create("work")
+    tags.create("shopping")
+    with pytest.raises(error, match=match):
+        tags.parse_filter(text)
+
+
 def test_ids_for(tags):
     for i in range(MAX_PER_TODO + 1):
         tags.create(f"tag-{i}")
