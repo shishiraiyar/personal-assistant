@@ -27,3 +27,11 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ github.sha }}
+
+      # Watchtower handles this request synchronously and answers 200 even if the pull or
+      # restart fails, so success here means "update attempted", not "deployed".
+      - name: Trigger Watchtower update
+        run: |
+          curl -fsS --max-time 300 -X POST \
+            -H "Authorization: Bearer ${{ secrets.WATCHTOWER_TOKEN }}" \
+            "https://watchtower.shishira.com/v1/update?image=ghcr.io/${{ github.repository }}"

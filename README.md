@@ -91,6 +91,13 @@ On the server:
 To update to the latest image: `docker compose pull && docker compose up -d`. See
 [Upgrading](#upgrading) for what happens to the database.
 
+After publishing, the workflow also asks Watchtower on the server
+(`watchtower.shishira.com`) to update the container, using the `WATCHTOWER_TOKEN` repository
+secret. Watchtower needs credentials for ghcr.io to pull the private image. It answers
+"OK" even if the update fails, so a passing workflow doesn't prove the new version is running;
+check `docker compose logs`. Each update restarts the assistant, which clears the current
+conversation.
+
 The database lives in `./data/assistant.db` next to `docker-compose.yml`. To run a locally built
 image instead, build it with the same tag:
 `docker build -t ghcr.io/shishiraiyar/personal-assistant:latest .`
