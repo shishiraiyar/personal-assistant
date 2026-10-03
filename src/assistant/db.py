@@ -37,6 +37,15 @@ ABOUT_ME_SEED = (
     "- Lists, and anything the user will want to look up later, go in a note."
 )
 
+# Heads the old memories in working memory, for the first reflection to sort out and remove.
+# Part of migration 3, so it must never change once shipped either.
+IMPORTED_MEMORIES_HEADER = (
+    "Imported memories (to tidy): an earlier version of you kept memories as separate entries,"
+    " without sections or notes, and these are its entries as they were. The next time you"
+    " reflect, sort them into your sections and notes in your own words, let go of what no"
+    " longer matters, and then remove this list, including this paragraph."
+)
+
 
 # Append-only: never edit or reorder a migration once it has shipped. Every statement must be
 # able to run inside a transaction (no VACUUM, no journal_mode changes).
@@ -160,9 +169,9 @@ MIGRATIONS = (
             """INSERT INTO blocks (name, content, updated_at)
             SELECT 'about_user', '', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')""",
             # Old memories land in working memory as-is, for the first dream to sort out.
-            """INSERT INTO blocks (name, content, updated_at)
+            f"""INSERT INTO blocks (name, content, updated_at)
             SELECT 'working_memory',
-                COALESCE('Imported memories (to tidy):' || char(10)
+                COALESCE({_sql_string(IMPORTED_MEMORIES_HEADER)} || char(10)
                     || group_concat('- ' || content, char(10)), ''),
                 strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
             FROM (SELECT content FROM memories WHERE deleted_at IS NULL ORDER BY id)""",

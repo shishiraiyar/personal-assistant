@@ -3,7 +3,13 @@ import sqlite3
 import pytest
 
 from assistant import db
-from assistant.db import ABOUT_ME_SEED, MIGRATIONS, Migration, MigrationError
+from assistant.db import (
+    ABOUT_ME_SEED,
+    IMPORTED_MEMORIES_HEADER,
+    MIGRATIONS,
+    Migration,
+    MigrationError,
+)
 from tests.fakes import IST
 
 
@@ -92,7 +98,7 @@ def test_v3_memories_are_carried_over(tmp_path):
         "about_me": ABOUT_ME_SEED,
         "about_user": "",
         "working_memory": (
-            "Imported memories (to tidy):\n- Shopping list: eggs, milk\n- Preparing for the GRE"
+            f"{IMPORTED_MEMORIES_HEADER}\n- Shopping list: eggs, milk\n- Preparing for the GRE"
         ),
     }
     # The old memory tables are left in place, unused. The profile is gone.

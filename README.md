@@ -177,8 +177,8 @@ database has to be deleted.
 - Set `DREAM_MODEL` in `.env` (required). `EMBEDDING_*` and `HISTORY_MESSAGES` are no longer
   used and can be removed.
 - About me starts with the default behaviour, and About the user starts empty. The old profile
-  is dropped. Your old memories are copied, as they were, into "Working memory" under
-  "Imported memories (to tidy)".
+  is dropped. Your old memories are copied, as they were, into "Working memory" under a short
+  paragraph telling the assistant to sort them at its next reflection and then remove them.
 - Run `/dream` once after deploying: the assistant sorts the imported memories into its sections
   and notes. Until then, "Working memory" may be over its size limit. Check the result with
   `/notes`.
