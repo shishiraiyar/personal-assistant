@@ -1,10 +1,8 @@
-import zlib
+import copy
+import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
-
-import numpy as np
-
-from assistant.embeddings import EmbeddingError
 
 IST = ZoneInfo("Asia/Kolkata")
 # Sunday 2026-09-27 14:00 in IST.
@@ -22,24 +20,34 @@ class FakeClock:
         self.now += timedelta(**kwargs)
 
 
-class FakeEmbedder:
-    """Returns fixed vectors for known texts and a bag-of-words hash vector for anything else."""
+def text_reply(content: str | None) -> SimpleNamespace:
+    message = SimpleNamespace(content=content, tool_calls=None)
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
-    model = "fake-embedding-model"
 
-    def __init__(self, vectors: dict[str, list[float]] | None = None, dim: int = 4):
-        self.vectors = vectors or {}
-        self.dim = dim
-        self.fail = False
-        self.calls: list[str] = []
+def tool_reply(*calls: tuple[str, dict]) -> SimpleNamespace:
+    tool_calls = [
+        SimpleNamespace(
+            id=f"call_{i}", function=SimpleNamespace(name=name, arguments=json.dumps(args))
+        )
+        for i, (name, args) in enumerate(calls)
+    ]
+    message = SimpleNamespace(content=None, tool_calls=tool_calls)
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
-    async def embed(self, text: str) -> np.ndarray:
-        self.calls.append(text)
-        if self.fail:
-            raise EmbeddingError("Embedding request failed: service unavailable")
-        if text in self.vectors:
-            return np.array(self.vectors[text], dtype=np.float32)
-        vector = np.zeros(self.dim, dtype=np.float32)
-        for word in text.lower().split():
-            vector[zlib.crc32(word.encode()) % self.dim] += 1
-        return vector if vector.any() else np.ones(self.dim, dtype=np.float32)
+
+class FakeLLM:
+    """Returns the given responses in order (raising any that are exceptions) and records
+    every request."""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.requests: list[dict] = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    async def _create(self, **kwargs):
+        self.requests.append(copy.deepcopy(kwargs))
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response

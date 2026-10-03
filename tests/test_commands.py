@@ -3,9 +3,10 @@ from datetime import date, datetime
 import pytest
 
 from assistant import commands
-from assistant.memories import Memories
+from assistant.db import ABOUT_ME_SEED
+from assistant.memory import Memory
 from assistant.todos import Todos
-from tests.fakes import IST, FakeEmbedder
+from tests.fakes import IST
 
 SUNDAY = date(2026, 9, 27)
 
@@ -135,21 +136,28 @@ def test_todos_groups_each_todo_once(todos, clock):
     )
 
 
-async def test_memories(conn, clock):
-    embedder = FakeEmbedder(
-        {"Likes jazz": [1, 0, 0, 0], "Partner is called Asha": [0, 1, 0, 0], "jazz": [1, 0, 0, 0]}
+def test_notes(conn, clock):
+    memory = Memory(conn, clock)
+    assert commands.notes_text(memory) == (
+        f"About me ({len(ABOUT_ME_SEED):,} / 4,000)\n{ABOUT_ME_SEED}\n\n"
+        "About the user (0 / 4,000)\n(empty)\n\n"
+        "Working memory (0 / 6,000)\n(empty)\n\n"
+        "Notes\n(no notes yet)"
     )
-    memories = Memories(conn, embedder, clock)
-    assert await commands.memories_text(memories, "") == "No memories yet."
-    await memories.create("Likes jazz")
-    clock.advance(minutes=1)
-    await memories.create("Partner is called Asha")
-    assert await commands.memories_text(memories, "  ") == (
-        "- Partner is called Asha [#2]\n- Likes jazz [#1]"
-    )
-    assert await commands.memories_text(memories, "jazz") == "- Likes jazz [#1]"
+    memory.rewrite("about_me", "I'm Friday.")
+    memory.write_note("shopping-list", "eggs\nmilk", "Things to buy")
+    text = commands.notes_text(memory)
+    assert text.startswith("About me (11 / 4,000)\nI'm Friday.\n\n")
+    assert text.endswith("Notes\n- shopping-list (9): Things to buy")
 
 
-async def test_memory_search_without_matches(conn, embedder, clock):
-    memories = Memories(conn, embedder, clock)
-    assert await commands.memories_text(memories, "jazz") == "No memories match that."
+def test_one_note(conn, clock):
+    memory = Memory(conn, clock)
+    memory.write_note("shopping-list", "eggs\nmilk", "Things to buy")
+    assert (
+        commands.notes_text(memory, "Shopping List") == "shopping-list: Things to buy\n\neggs\nmilk"
+    )
+    assert commands.notes_text(memory, "ideas") == (
+        "There's no note 'ideas'. Notes: shopping-list."
+    )
+    assert "invalid" in commands.notes_text(memory, "a,b")

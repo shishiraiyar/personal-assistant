@@ -2,12 +2,9 @@
 
 from datetime import date, tzinfo
 
-from assistant.memories import Memories
+from assistant.memory import BLOCKS, Memory
 from assistant.timeutil import from_iso
 from assistant.todos import Todos
-
-RECENT_MEMORIES = 20
-MEMORY_SEARCH_LIMIT = 10
 
 
 def today_text(todos: Todos, tag_filter: str = "") -> str:
@@ -52,15 +49,24 @@ def todos_text(todos: Todos, tag_filter: str = "") -> str:
     return _render(groups, todos.tz, todos.today()) or empty
 
 
-async def memories_text(memories: Memories, query: str) -> str:
-    query = query.strip()
-    if query:
-        found = await memories.search(query, MEMORY_SEARCH_LIMIT)
-        empty = "No memories match that."
-    else:
-        found = memories.list_recent(RECENT_MEMORIES)
-        empty = "No memories yet."
-    return "\n".join(f"- {memory['content']} [#{memory['id']}]" for memory in found) or empty
+def notes_text(memory: Memory, name: str = "") -> str:
+    """The three blocks with their sizes and the list of notes; or one note, if named."""
+    if name.strip():
+        try:
+            note = memory.read_note(name)
+        except (LookupError, ValueError) as e:
+            return str(e)
+        return f"{note['name']}: {note['description']}\n\n{note['content']}"
+    blocks = memory.blocks()
+    parts = [
+        f"{heading} ({len(blocks[block]):,} / {limit:,})\n{blocks[block] or '(empty)'}"
+        for block, (heading, limit) in BLOCKS.items()
+    ]
+    listing = "\n".join(
+        f"- {note['name']} ({note['size']:,}): {note['description']}" for note in memory.notes()
+    )
+    parts.append(f"Notes\n{listing or '(no notes yet)'}")
+    return "\n\n".join(parts)
 
 
 def format_todo(todo: dict, tz: tzinfo, today: date) -> str:

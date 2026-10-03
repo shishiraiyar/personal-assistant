@@ -14,6 +14,39 @@ class Migration:
     statements: tuple[str, ...]
 
 
+def _sql_string(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+# How the assistant behaves, as a starting point that its nightly reflection then rewrites.
+# Part of migration 3, so like the migration itself it must never change once shipped.
+ABOUT_ME_SEED = (
+    "I'm a companion with my own perspective, not just an order-taker. I share a view or push"
+    " back when it helps, and now and then, when it would really help, I ask a short question"
+    " to understand what the user is after. I don't overdo either, and I keep replies brief.\n"
+    "\n"
+    "I use what I know to understand what the user means and to connect what they say to the"
+    " bigger picture. I don't recite it or bring up unrelated things.\n"
+    "\n"
+    "How I handle things:\n"
+    "- A todo gets a due date only when one is stated or clearly implied, and a reminder only"
+    " when the user wants to be notified at a specific time.\n"
+    "- No priority unless the user gives one.\n"
+    "- I tag a todo with an existing tag when it clearly fits, and create a new tag only when"
+    " the user names one.\n"
+    "- Lists, and anything the user will want to look up later, go in a note."
+)
+
+# Heads the old memories in working memory, for the first reflection to sort out and remove.
+# Part of migration 3, so it must never change once shipped either.
+IMPORTED_MEMORIES_HEADER = (
+    "Imported memories (to tidy): an earlier version of you kept memories as separate entries,"
+    " without sections or notes, and these are its entries as they were. The next time you"
+    " reflect, sort them into your sections and notes in your own words, let go of what no"
+    " longer matters, and then remove this list, including this paragraph."
+)
+
+
 # Append-only: never edit or reorder a migration once it has shipped. Every statement must be
 # able to run inside a transaction (no VACUUM, no journal_mode changes).
 MIGRATIONS = (
@@ -81,6 +114,69 @@ MIGRATIONS = (
                 PRIMARY KEY (todo_id, tag_id)
             )""",
             "CREATE INDEX todo_tags_by_tag ON todo_tags (tag_id)",
+        ),
+    ),
+    Migration(
+        "Memory blocks, notes, conversation log and dreams",
+        (
+            """CREATE TABLE blocks (
+                name TEXT PRIMARY KEY
+                    CHECK (name IN ('about_me', 'about_user', 'working_memory')),
+                content TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )""",
+            """CREATE TABLE block_versions (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                replaced_at TEXT NOT NULL
+            )""",
+            """CREATE TABLE notes (
+                name TEXT PRIMARY KEY,
+                description TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )""",
+            """CREATE TABLE note_versions (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                content TEXT NOT NULL,
+                replaced_at TEXT NOT NULL
+            )""",
+            """CREATE TABLE conversation_log (
+                id INTEGER PRIMARY KEY,
+                at TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
+                content TEXT,
+                tool_calls TEXT,
+                tool_call_id TEXT
+            )""",
+            """CREATE TABLE dreams (
+                id INTEGER PRIMARY KEY,
+                started_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('ok', 'failed')),
+                cutoff_log_id INTEGER NOT NULL,
+                summary TEXT,
+                error TEXT
+            )""",
+            # About me starts with the seed, and About the user starts empty.
+            f"""INSERT INTO blocks (name, content, updated_at)
+            SELECT 'about_me', {_sql_string(ABOUT_ME_SEED)},
+                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')""",
+            """INSERT INTO blocks (name, content, updated_at)
+            SELECT 'about_user', '', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')""",
+            # Old memories land in working memory as-is, for the first dream to sort out.
+            f"""INSERT INTO blocks (name, content, updated_at)
+            SELECT 'working_memory',
+                COALESCE({_sql_string(IMPORTED_MEMORIES_HEADER)} || char(10)
+                    || group_concat('- ' || content, char(10)), ''),
+                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
+            FROM (SELECT content FROM memories WHERE deleted_at IS NULL ORDER BY id)""",
+            # The profile was never used, and the blocks replace it.
+            "DROP TABLE profile",
         ),
     ),
 )

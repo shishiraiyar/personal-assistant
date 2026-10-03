@@ -37,73 +37,61 @@ The main LLM handles:
 - Understanding messages
 - Normal conversation
 - Deciding when to use tools
-- Deciding what should become a memory
-- Searching existing memories when relevant
-- Creating, updating, and deleting memories
-- Keeping a small profile (who the assistant is, who I am) up to date
+- Reading and writing notes when a topic needs them
 - Creating and managing todos, including their reminders, priorities and tags
+
+At night, the same assistant reflects on the day and updates what it remembers (see Memory).
 
 The application handles the actual structured state and scheduling.
 
 ## Memory
 
-Memory is freeform and lightweight.
-
-It is intended for durable information such as:
-- Long-term goals
-- Preferences
-- Plans
-- Ideas
-- Important personal context
-- Things I explicitly or implicitly indicate are worth remembering
+Memory is freeform and lightweight. The assistant should get to know me over time: who I am, what I'm working towards, what's going on in my life, and what it thinks of me. It shouldn't only remember what I explicitly tell it to.
 
 There is no separate goals system, knowledge graph, importance score, or elaborate ontology.
 
-A long-term goal can simply be a memory entry.
+### What the assistant carries
 
-The main LLM decides what is worth remembering and what the memory should say.
+Three short sections are always in the prompt, in the assistant's own words:
 
-### Memory API
+| Section | Holds | Limit |
+| --- | --- | --- |
+| About me | Who the assistant is and how it works with me: its name, personality, interests, habits, standing instructions | 4,000 characters |
+| About the user | Who I am and what it thinks of me: things that will still be true in a few months | 4,000 characters |
+| Working memory | What's going on now: things that are active and will change or end | 6,000 characters |
+
+Everything else lives in **named notes**: pages on one topic, such as `shopping-list`, `bot-feature-ideas` or what was said in a meeting with my manager. The prompt shows only each note's name and a one-line description; the assistant reads a note when it's relevant. During the day it can read, edit and write notes ("add eggs to my shopping list").
 
 ```text
-search_memory(query)
-create_memory(content)
-update_memory(id, content)
-delete_memory(id)
+read_note(name)
+write_note(name, content, description?)
+edit_note(name, old_text, new_text)    replaces one exact passage
+delete_note(name)
 ```
 
-Before creating or updating a memory, the LLM can search existing memories to find related information. It can then decide whether to:
-- Do nothing
-- Create a new memory
-- Update an existing memory
-- Delete or supersede an old memory
+How the assistant behaves lives in About me, not in code: the system instructions only say how the app works. About me starts from defaults written in the assistant's voice (a companion with its own view, brief replies, dates, reminders and priorities only when I give them, new tags only when I name them, lists in notes), and the nightly reflection refines them. To change how it behaves, I tell it.
 
-Memories are retrieved on demand rather than automatically inserted into every conversation.
-
-This keeps the normal context small and prevents unrelated memories from influencing ordinary responses.
-
-For example, if I say:
+This keeps the normal context small: a few thousand tokens of what matters every day, with detail out of sight until it's needed. For example, if I say:
 
 > Remind me to buy milk tomorrow.
 
 The assistant should simply create the todo and its reminder rather than bringing up unrelated long-term goals or personal context.
 
-When I ask about something that depends on historical context, the LLM can explicitly search memory.
+### The nightly reflection
 
-### Profile
+The three sections are written only at night. Once a day, around 04:00, the assistant looks back on the day: the conversation, what happened to my todos, its sections and notes. It's the same assistant doing something else: it gets the same system prompt as during the day, followed by instructions for the reflection. It asks itself what it did and how it went, what it learned about me and my world, what has changed, and who it is becoming. Then it updates what has changed and organises its notes: it merges, splits, renames and lets go of what's no longer useful.
 
-A small part of memory is always in context: a profile with two short blocks.
+It edits passages by default. Apart from filling an empty section, it rewrites a whole section or note only to reorganise or condense it. Rewriting everything every night would slowly wear details away ("context collapse"); an edit leaves the rest exactly as it was.
 
-- About the assistant: its name, personality, and how it talks.
-- About me: my name, how I like to be addressed, and anything else that should shape almost every reply.
+It decides for itself what goes where, guided by the trade-offs rather than rules: the sections are always in view but cost something on every message, while a note is only found if its description makes clear when it's relevant. It writes lasting understanding, not a diary of the day.
 
-If I say "Your name is xyz", the assistant should remember it in every conversation without having to search.
+The reflection uses a stronger reasoning model than the chat (`DREAM_MODEL`). If anything changed, it sends me a sentence or two about the day, silently, and says if it changed how it works. Every change keeps the previous version.
 
-```text
-update_profile(section, content)
-```
+This is the same idea as Letta's "sleep-time compute": memory is consolidated while the user is idle, off the critical path of the conversation.
 
-Each call replaces a whole block, and each block is capped at 1,000 characters. Everything else worth remembering stays in searchable memories.
+### One conversation per day
+
+The conversation is one continuous thread that lasts a day. A successful nightly reflection ends it, and the next day starts fresh, carrying only the three sections and the notes. There's no summary of yesterday: the reflection has already kept what matters. The conversation is saved as it happens, so restarts don't lose it, and the full log is kept permanently.
 
 ## Todos
 
@@ -152,11 +140,11 @@ complete_todo(id)
 delete_todo(id)
 ```
 
-Todos and memories are intentionally separate.
+Todos and memory are intentionally separate.
 
-A todo represents something that needs to be done. A memory represents information worth retaining.
+A todo represents something that needs to be done. Memory represents information worth retaining.
 
-Completing a todo does not automatically require modifying memory.
+Completing a todo does not automatically require modifying memory, though the nightly reflection sees what happened to my todos.
 
 ### Tags
 
@@ -168,7 +156,7 @@ rename_tag(name, new_name)    renaming onto an existing tag merges the two
 delete_tag(name)              also removes it from every todo; the todos are kept
 ```
 
-The list of tags is part of the system prompt, so the assistant can reuse `shopping` for "buy eggs" without looking anything up. It puts an existing tag on a todo when the tag clearly fits, and only creates a new tag when I name one. A todo can only use tags that exist, which also keeps typos like `shoping` out.
+The list of tags is part of the system prompt, so the assistant can reuse `shopping` for "buy eggs" without looking anything up. By default it puts an existing tag on a todo when the tag clearly fits, and only creates a new tag when I name one. A todo can only use tags that exist, which also keeps typos like `shoping` out.
 
 Lists can be filtered by tag with space-separated terms that must all match: `work` means a todo has the tag, `!work` means it doesn't (untagged todos count). `!work` separates personal todos from work ones. The same filters work in `/today` and `/todos`. Boolean `||` and parentheses can be added on top later without changing what today's filters mean.
 
@@ -213,28 +201,18 @@ This is optional and does not need to be part of the initial version.
 
 ## Context Philosophy
 
-The default context should remain small:
+The default context should remain small and bounded:
 
 ```text
-System instructions
-+ profile (two short blocks)
-+ tag list
-+ recent conversation, each of my messages stamped with the time it was sent
+System instructions (only how the app works)
++ the three memory sections (About me, About the user, Working memory)
++ the list of notes (names and descriptions) and the tag list
++ today's conversation, each of my messages stamped with the time it was sent
 ```
 
-The system prompt holds no clock and changes only when the profile or the tag list changes. Everything before my newest message is therefore identical from one message to the next, so the LLM provider can serve it from its prompt cache. The recent conversation keeps my last 50 messages (with the replies they led to) and sent reminders; past that, the oldest half is dropped at once. `/new` starts a fresh conversation.
+The system prompt holds no clock and is rebuilt only at the start of a day, after the nightly reflection; notes and tags created during the day appear in it the next day. Everything before my newest message is therefore identical from one message to the next, so the LLM provider can serve it from its prompt cache. Today's conversation has no size limit; the nightly reflection ends it.
 
-Memories are not dumped into every prompt. The profile is the only part of memory that is always included, and it is kept deliberately small.
-
-Instead, the LLM has access to:
-
-```text
-search_memory(query)
-```
-
-and decides when historical information is actually relevant.
-
-This allows the assistant to know a lot about me without constantly acting as though every piece of information is relevant to every conversation.
+Most of what the assistant knows isn't in every prompt. Detail lives in notes, which it reads only when they're relevant, so it can know a lot about me without acting as though every piece of information matters to every conversation.
 
 ## Future Optimization: Cheap Router
 
