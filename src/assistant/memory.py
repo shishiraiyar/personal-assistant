@@ -10,7 +10,7 @@ from assistant.timeutil import to_iso, utcnow
 
 # Block name -> (heading, character limit).
 BLOCKS = {
-    "about_me": ("About me", 3000),
+    "about_me": ("About me", 4000),
     "about_user": ("About the user", 4000),
     "working_memory": ("Working memory", 6000),
 }
@@ -58,6 +58,13 @@ class Memory:
                 (block, content, now),
             )
         return True
+
+    def edit(self, block: str, old_text: str, new_text: str) -> bool:
+        """Replace one exact passage of a block. Returns whether it changed."""
+        if block not in BLOCKS:
+            raise ValueError(f"block must be one of {', '.join(BLOCKS)}")
+        content = _replace_once(self.blocks()[block], old_text, new_text, BLOCKS[block][0])
+        return self.rewrite(block, content)
 
     def notes(self) -> list[dict]:
         """Every note's name, description and size, by name."""
@@ -112,6 +119,12 @@ class Memory:
                 )
         return {"name": name, "description": description, "size": len(content)}
 
+    def edit_note(self, name: str, old_text: str, new_text: str) -> dict:
+        """Replace one exact passage of a note."""
+        note = self.read_note(name)
+        content = _replace_once(note["content"], old_text, new_text, f"Note '{note['name']}'")
+        return self.write_note(note["name"], content)
+
     def delete_note(self, name: str) -> str:
         """Delete a note (keeping it as a version). Returns its normalised name."""
         note = self.read_note(name)
@@ -130,6 +143,22 @@ class Memory:
             " VALUES (?, ?, ?, ?)",
             (name, description, content, now),
         )
+
+
+def _replace_once(text: str, old_text: str, new_text: str, where: str) -> str:
+    if not text:
+        raise ValueError(f"{where} is empty, so there's nothing to replace; write it whole")
+    if not old_text:
+        raise ValueError("old_text must not be empty")
+    count = text.count(old_text)
+    if count == 0:
+        raise ValueError(f"{where} doesn't contain old_text; copy the passage exactly")
+    if count > 1:
+        raise ValueError(
+            f"old_text appears {count} times in {where}; include more of the surrounding text"
+            " so it matches once"
+        )
+    return text.replace(old_text, new_text, 1)
 
 
 def _note_name(name: str) -> str:

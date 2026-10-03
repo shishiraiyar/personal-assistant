@@ -40,7 +40,7 @@ The main LLM handles:
 - Reading and writing notes when a topic needs them
 - Creating and managing todos, including their reminders, priorities and tags
 
-At night, the same assistant reflects on the day and rewrites what it remembers (see Memory).
+At night, the same assistant reflects on the day and updates what it remembers (see Memory).
 
 The application handles the actual structured state and scheduling.
 
@@ -56,17 +56,20 @@ Three short sections are always in the prompt, in the assistant's own words:
 
 | Section | Holds | Limit |
 | --- | --- | --- |
-| About me | Who the assistant is: its name, personality, interests, how it works with me, standing instructions | 3,000 characters |
+| About me | Who the assistant is and how it works with me: its name, personality, interests, habits, standing instructions | 4,000 characters |
 | About the user | Who I am and what it thinks of me: things that will still be true in a few months | 4,000 characters |
 | Working memory | What's going on now: things that are active and will change or end | 6,000 characters |
 
-Everything else lives in **named notes**: pages on one topic, such as `shopping-list`, `bot-feature-ideas` or what was said in a meeting with my manager. The prompt shows only each note's name and a one-line description; the assistant reads a note when it's relevant. During the day it can read and write notes ("add eggs to my shopping list").
+Everything else lives in **named notes**: pages on one topic, such as `shopping-list`, `bot-feature-ideas` or what was said in a meeting with my manager. The prompt shows only each note's name and a one-line description; the assistant reads a note when it's relevant. During the day it can read, edit and write notes ("add eggs to my shopping list").
 
 ```text
 read_note(name)
 write_note(name, content, description?)
+edit_note(name, old_text, new_text)    replaces one exact passage
 delete_note(name)
 ```
+
+How the assistant behaves lives in About me, not in code: the system instructions only say how the app works. About me starts from defaults written in the assistant's voice (a companion with its own view, brief replies, dates, reminders and priorities only when I give them, new tags only when I name them, lists in notes), and the nightly reflection refines them. To change how it behaves, I tell it.
 
 This keeps the normal context small: a few thousand tokens of what matters every day, with detail out of sight until it's needed. For example, if I say:
 
@@ -76,11 +79,13 @@ The assistant should simply create the todo and its reminder rather than bringin
 
 ### The nightly reflection
 
-The three sections are written only at night. Once a day, around 04:00, the assistant looks back on the day: the conversation, what happened to my todos, its sections and notes. It asks itself what it did and how it went, what it learned about me and my world, what has changed, and who it is becoming. Then it rewrites the sections that have changed and organises its notes: it merges, splits, renames and lets go of what's no longer useful.
+The three sections are written only at night. Once a day, around 04:00, the assistant looks back on the day: the conversation, what happened to my todos, its sections and notes. It's the same assistant doing something else: it gets the same system prompt as during the day, followed by instructions for the reflection. It asks itself what it did and how it went, what it learned about me and my world, what has changed, and who it is becoming. Then it updates what has changed and organises its notes: it merges, splits, renames and lets go of what's no longer useful.
+
+It edits passages by default. Apart from filling an empty section, it rewrites a whole section or note only to reorganise or condense it. Rewriting everything every night would slowly wear details away ("context collapse"); an edit leaves the rest exactly as it was.
 
 It decides for itself what goes where, guided by the trade-offs rather than rules: the sections are always in view but cost something on every message, while a note is only found if its description makes clear when it's relevant. It writes lasting understanding, not a diary of the day.
 
-The reflection uses a stronger reasoning model than the chat (`DREAM_MODEL`). If anything changed, it sends me a sentence or two about the day, silently. Every change keeps the previous version.
+The reflection uses a stronger reasoning model than the chat (`DREAM_MODEL`). If anything changed, it sends me a sentence or two about the day, silently, and says if it changed how it works. Every change keeps the previous version.
 
 This is the same idea as Letta's "sleep-time compute": memory is consolidated while the user is idle, off the critical path of the conversation.
 
@@ -151,7 +156,7 @@ rename_tag(name, new_name)    renaming onto an existing tag merges the two
 delete_tag(name)              also removes it from every todo; the todos are kept
 ```
 
-The list of tags is part of the system prompt, so the assistant can reuse `shopping` for "buy eggs" without looking anything up. It puts an existing tag on a todo when the tag clearly fits, and only creates a new tag when I name one. A todo can only use tags that exist, which also keeps typos like `shoping` out.
+The list of tags is part of the system prompt, so the assistant can reuse `shopping` for "buy eggs" without looking anything up. By default it puts an existing tag on a todo when the tag clearly fits, and only creates a new tag when I name one. A todo can only use tags that exist, which also keeps typos like `shoping` out.
 
 Lists can be filtered by tag with space-separated terms that must all match: `work` means a todo has the tag, `!work` means it doesn't (untagged todos count). `!work` separates personal todos from work ones. The same filters work in `/today` and `/todos`. Boolean `||` and parentheses can be added on top later without changing what today's filters mean.
 
@@ -199,7 +204,7 @@ This is optional and does not need to be part of the initial version.
 The default context should remain small and bounded:
 
 ```text
-System instructions
+System instructions (only how the app works)
 + the three memory sections (About me, About the user, Working memory)
 + the list of notes (names and descriptions) and the tag list
 + today's conversation, each of my messages stamped with the time it was sent

@@ -63,8 +63,7 @@ _REMIND_AT = {
 _PRIORITY = {
     "type": "string",
     "enum": list(PRIORITIES),
-    "description": "Only when the user states a priority or uses a clear word for it. Default"
-    " none.",
+    "description": "How important the todo is. Default none.",
 }
 _TAGS = {
     "type": "array",
@@ -132,12 +131,7 @@ SCHEMAS = [
         ("id",),
     ),
     _tool("delete_todo", "Delete a todo and its reminder.", {"id": _ID}, ("id",)),
-    _tool(
-        "create_tag",
-        "Create a new tag. Only when the user names a tag that doesn't exist yet.",
-        {"name": _TAG},
-        ("name",),
-    ),
+    _tool("create_tag", "Create a new tag.", {"name": _TAG}, ("name",)),
     _tool(
         "rename_tag",
         "Rename a tag on every todo that has it. Renaming onto an existing tag merges the two."
@@ -167,8 +161,8 @@ NOTE_SCHEMAS = [
     ),
     _tool(
         "write_note",
-        "Create a note, or replace a note's whole content. To change an existing note, read it"
-        " first and write it back with the change, keeping what still applies.",
+        "Create a note, or replace a note's whole content. To change part of a note, use"
+        " edit_note.",
         {
             "name": _NOTE_NAME,
             "content": {
@@ -182,6 +176,20 @@ NOTE_SCHEMAS = [
             },
         },
         ("name", "content"),
+    ),
+    _tool(
+        "edit_note",
+        "Change part of a note by replacing one exact passage. old_text must appear exactly once"
+        " in the note, so read the note first.",
+        {
+            "name": _NOTE_NAME,
+            "old_text": {
+                "type": "string",
+                "description": "The passage to replace, copied exactly.",
+            },
+            "new_text": {"type": "string", "description": "What replaces it; empty to remove it."},
+        },
+        ("name", "old_text", "new_text"),
     ),
     _tool("delete_note", "Delete a note.", {"name": _NOTE_NAME}, ("name",)),
 ]
@@ -272,6 +280,9 @@ class Toolbox:
 
     async def _write_note(self, name: str, content: str, description: str | None = None) -> dict:
         return {"written": self.memory.write_note(name, content, description)}
+
+    async def _edit_note(self, name: str, old_text: str, new_text: str) -> dict:
+        return {"edited": self.memory.edit_note(name, old_text, new_text)}
 
     async def _delete_note(self, name: str) -> dict:
         return {"deleted": self.memory.delete_note(name)}

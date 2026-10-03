@@ -6,34 +6,39 @@ time, keeps track of what you need to do, and reminds you about things at specif
 
 It's one Python process: a Telegram bot, a tool-calling LLM, SQLite for all state, a loop that
 sends due reminders every 30 seconds without involving the LLM, and a nightly reflection that
-rewrites what the assistant remembers.
+updates what the assistant remembers.
 
 ## What it does
 
 - **Memory**: the assistant carries three short sections in every prompt:
-  - **About me**: who it is, in its own words, including its name, personality and standing
-    instructions;
+  - **About me**: who it is and how it works with you, in its own words: its name,
+    personality, habits and standing instructions;
   - **About the user**: who you are and what it thinks of you;
   - **Working memory**: what's going on now.
 
-  You don't need to tell it to remember things. Every night it reflects on the day and rewrites
+  You don't need to tell it to remember things. Every night it reflects on the day and updates
   these sections (see "The nightly reflection" below).
+- **How it behaves** lives in About me, not in code. The system prompt only says how the app
+  works. About me starts with defaults: a companion with its own view that keeps replies
+  brief, sets dates, reminders and priorities only when you give them, reuses existing tags
+  and creates new ones only when you name them, and keeps lists in notes. To change how it
+  behaves, tell it; it takes that into About me that night.
 - **Notes**: named pages on one topic, like `shopping-list` or `bot-feature-ideas`. Only their
   names and one-line descriptions are in the prompt; the assistant reads a note when it's
-  relevant. It can read and write notes during the day ("add eggs to my shopping list"), and
-  tidies them at night.
+  relevant. It can read, edit and write notes during the day ("add eggs to my shopping list"),
+  and tidies them at night.
 - **Todos**: tasks and reminders in one. A todo can be due on a day, in a week or in a month
   (or have no date), and can have a reminder at a specific time. "Remind me to buy milk at
   5 PM" is a todo for today with a 17:00 reminder. When a reminder is due, the todo's title is
   sent to you as-is. The todo stays open until you say it's done, and completing or deleting
   it cancels its reminder.
-- **Priorities**: none, low, medium or high. Set only when you state one or use a clear word
-  like "urgent" (high) or "no rush" (low). Lists stay in date order; priority only orders todos
-  due on the same date.
+- **Priorities**: none, low, medium or high. By default it sets one only when you state one or
+  use a clear word like "urgent" (high) or "no rush" (low). Lists stay in date order; priority
+  only orders todos due on the same date.
 - **Tags**: labels like `shopping` or `work`, managed on their own ("create a travel tag",
   "rename groceries to shopping", "delete the travel tag"). A tag stays until you delete it,
-  whatever happens to its todos. The assistant puts an existing tag on a todo when it clearly
-  fits, and only creates a new one when you name it.
+  whatever happens to its todos. By default the assistant puts an existing tag on a todo when
+  it clearly fits, and only creates a new one when you name it.
 - **Tag filters**: space-separated terms that must all match. `work` means the todo has the
   tag; `!work` means it doesn't, and untagged todos count. For example `!work` for everything
   except work, or `shopping !work`. The assistant uses the same filters, so "what's on my
@@ -51,11 +56,15 @@ Failures are reported, not hidden. Unexpected errors are sent to you on Telegram
 ## The nightly reflection
 
 - At 04:00 (in `TIMEZONE`), if you've talked to the assistant since its last reflection, it
-  looks back on the day using `DREAM_MODEL`. It reads its three sections, its notes, the day's
-  conversation and what happened to your todos, then rewrites the sections that have changed
-  and organises its notes.
+  looks back on the day using `DREAM_MODEL`. It's the same assistant: it gets the same system
+  prompt as during the day (its three sections and the list of notes), followed by
+  instructions for the reflection, and reads the day's conversation, the notes it used and
+  what happened to your todos.
+- It edits what has changed and leaves the rest as it was. Apart from filling an empty section,
+  it rewrites a whole section or note only to reorganise or condense it, since rewriting
+  everything every night slowly wears away details. It also organises its notes.
 - If anything changed, it sends you a sentence or two about the day, silently (no notification
-  sound).
+  sound). If it changed how it works, it says so.
 - A successful reflection ends the day's conversation, so the next day starts fresh, carrying
   only the three sections and the notes.
 - If it fails, it tells you, keeps the day's conversation, and tries again the next night, at
@@ -167,10 +176,12 @@ database has to be deleted.
 
 - Set `DREAM_MODEL` in `.env` (required). `EMBEDDING_*` and `HISTORY_MESSAGES` are no longer
   used and can be removed.
-- The old profile becomes "About me" and "About the user". Your old memories are copied, as
+- The old profile becomes "About me" and "About the user". About me keeps what the old profile
+  said about the assistant, followed by the default behaviour. Your old memories are copied, as
   they were, into "Working memory" under "Imported memories (to tidy)".
-- Run `/dream` once after deploying: the assistant sorts the imported memories into its sections
-  and notes. Until then, "Working memory" may be over its size limit.
+- Run `/dream` once after deploying: the assistant merges About me into its own words and sorts
+  the imported memories into its sections and notes. Until then, "Working memory" may be over
+  its size limit. Check the result with `/notes`.
 - The old memory and profile tables stay in the database, unused.
 
 ## Things to know

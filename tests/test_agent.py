@@ -5,6 +5,7 @@ import pytest
 
 from assistant.agent import MAX_TOOL_ROUNDS, Agent, AgentError
 from assistant.conversation import Conversation
+from assistant.db import ABOUT_ME_SEED
 from assistant.memory import Memory
 from assistant.todos import Todos
 from assistant.tools import Toolbox
@@ -48,18 +49,22 @@ async def test_plain_reply(make_agent):
     assert request["tools"] == agent.toolbox.schemas
     system, user = request["messages"]
     assert system["role"] == "system"
-    assert "All times are in Asia/Kolkata." in system["content"]
+    assert "All times are in Asia/Kolkata, and the newest timestamp" in system["content"]
     assert user == {"role": "user", "content": f"{STAMP} hello"}
 
 
-async def test_empty_memory_in_the_prompt(make_agent):
+async def test_a_new_prompt(make_agent, memory):
     prompt = make_agent(FakeLLM()).system_prompt()
-    assert "About you:\n(You haven't written anything about yourself yet.)\n" in prompt
+    assert f"About you:\n{ABOUT_ME_SEED}\n\n" in prompt
     assert "About the user:\n(nothing yet)\n" in prompt
     assert "Working memory:\n(nothing yet)\n" in prompt
     assert "Your notes:\n(no notes yet)\n" in prompt
     assert "Existing tags: none yet\n" in prompt
     assert "Current local time" not in prompt
+    memory.rewrite("about_me", "")
+    assert "About you:\n(You haven't written anything about yourself yet.)\n" in (
+        make_agent(FakeLLM()).system_prompt()
+    )
 
 
 async def test_blocks_notes_and_tags_are_in_the_prompt(make_agent, memory, todos):

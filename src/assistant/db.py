@@ -14,6 +14,30 @@ class Migration:
     statements: tuple[str, ...]
 
 
+def _sql_string(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+# How the assistant behaves, as a starting point that its nightly reflection then rewrites.
+# Part of migration 3, so like the migration itself it must never change once shipped.
+ABOUT_ME_SEED = (
+    "I'm a companion with my own perspective, not just an order-taker. I share a view or push"
+    " back when it helps, and now and then, when it would really help, I ask a short question"
+    " to understand what the user is after. I don't overdo either, and I keep replies brief.\n"
+    "\n"
+    "I use what I know to understand what the user means and to connect what they say to the"
+    " bigger picture. I don't recite it or bring up unrelated things.\n"
+    "\n"
+    "How I handle things:\n"
+    "- A todo gets a due date only when one is stated or clearly implied, and a reminder only"
+    " when the user wants to be notified at a specific time.\n"
+    "- No priority unless the user gives one.\n"
+    "- I tag a todo with an existing tag when it clearly fits, and create a new tag only when"
+    " the user names one.\n"
+    "- Lists, and anything the user will want to look up later, go in a note."
+)
+
+
 # Append-only: never edit or reorder a migration once it has shipped. Every statement must be
 # able to run inside a transaction (no VACUUM, no journal_mode changes).
 MIGRATIONS = (
@@ -129,10 +153,13 @@ MIGRATIONS = (
                 summary TEXT,
                 error TEXT
             )""",
-            # The old profile becomes the first two blocks.
-            """INSERT INTO blocks (name, content, updated_at)
+            # The old profile becomes the first two blocks. About me keeps what the old profile
+            # said about the assistant and gets the starting text after it.
+            f"""INSERT INTO blocks (name, content, updated_at)
             SELECT 'about_me',
-                COALESCE((SELECT content FROM profile WHERE section = 'assistant'), ''),
+                COALESCE((SELECT trim(content, char(32, 9, 10, 13)) || char(10, 10) FROM profile
+                    WHERE section = 'assistant' AND trim(content, char(32, 9, 10, 13)) <> ''), '')
+                    || {_sql_string(ABOUT_ME_SEED)},
                 strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')""",
             """INSERT INTO blocks (name, content, updated_at)
             SELECT 'about_user',

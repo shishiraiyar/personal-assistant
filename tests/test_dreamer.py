@@ -4,9 +4,18 @@ from datetime import date, datetime
 
 import pytest
 
+from assistant.agent import SYSTEM_PROMPT
 from assistant.conversation import Conversation
-from assistant.dreamer import MAX_ROUNDS, Dream, Dreamer, DreamError, run_nightly
-from assistant.memory import Memory
+from assistant.dreamer import (
+    DREAM_INSTRUCTIONS,
+    MAX_ROUNDS,
+    SECTIONS,
+    Dream,
+    Dreamer,
+    DreamError,
+    run_nightly,
+)
+from assistant.memory import BLOCKS, Memory
 from assistant.todos import Todos
 from tests.fakes import IST, FakeLLM, text_reply, tool_reply
 
@@ -47,11 +56,22 @@ def at(day: date, hour: int, minute: int = 0) -> datetime:
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=IST)
 
 
-async def test_a_dream_rewrites_memory_and_ends_the_day(make_dreamer, memory, conversation):
+async def test_a_dream_updates_memory_and_ends_the_day(make_dreamer, memory, conversation):
+    memory.rewrite("working_memory", "Interview at xyz on Friday.")
+    memory.write_note("shopping-list", "eggs", "Things to buy")
     chat(conversation, "My GRE is on 15 Nov")
     llm = FakeLLM(
         tool_reply(
-            ("rewrite", {"block": "working_memory", "content": "GRE on 15 Nov."}),
+            (
+                "edit_section",
+                {
+                    "section": "working_memory",
+                    "old_text": "Friday.",
+                    "new_text": "Friday.\nGRE on 15 Nov.",
+                },
+            ),
+            ("rewrite_section", {"section": "about_user", "content": "Shishir."}),
+            ("edit_note", {"name": "shopping-list", "old_text": "eggs", "new_text": "eggs, rice"}),
             (
                 "write_note",
                 {"name": "gre-prep", "content": "Verbal is weaker.", "description": "GRE prep"},
@@ -61,50 +81,74 @@ async def test_a_dream_rewrites_memory_and_ends_the_day(make_dreamer, memory, co
     )
     dream = await make_dreamer(llm).dream()
     assert dream == Dream(True, "You told me about your GRE; I'll keep it in mind.")
-    assert memory.blocks()["working_memory"] == "GRE on 15 Nov."
+    assert memory.blocks()["working_memory"] == "Interview at xyz on Friday.\nGRE on 15 Nov."
+    assert memory.blocks()["about_user"] == "Shishir."
+    assert memory.read_note("shopping-list")["content"] == "eggs, rice"
     assert memory.read_note("gre-prep")["content"] == "Verbal is weaker."
     assert conversation.today() == []
 
     request = llm.requests[0]
     assert request["model"] == "dream-model"
     assert [tool["function"]["name"] for tool in request["tools"]] == [
-        "rewrite",
+        "edit_section",
+        "rewrite_section",
         "read_note",
         "write_note",
+        "edit_note",
         "delete_note",
     ]
     system, report = request["messages"]
-    assert "This is your quiet time" in system["content"]
-    assert "Working memory 6,000" in system["content"]
+    # The assistant's own system prompt, built fresh, then the dream instructions.
+    assert system["content"].startswith("You are a personal assistant and companion")
+    assert "Working memory:\nInterview at xyz on Friday.\n" in system["content"]
+    assert "Your notes:\n- shopping-list: Things to buy\n" in system["content"]
+    assert system["content"].endswith(f"\n{DREAM_INSTRUCTIONS}")
     assert "User: [Sun 27 Sep 2026 14:00] My GRE is on 15 Nov" in report["content"]
     tool_results = llm.requests[1]["messages"][3:]
     assert [json.loads(result["content"]) for result in tool_results] == [
-        {"rewritten": "working_memory", "size": 14},
+        {"edited": "working_memory", "size": 42},
+        {"rewritten": "about_user", "size": 8},
+        {"edited": {"name": "shopping-list", "description": "Things to buy", "size": 10}},
         {"written": {"name": "gre-prep", "description": "GRE prep", "size": 17}},
     ]
+
+
+def test_sections_match_the_system_prompt():
+    assert list(SECTIONS) == list(BLOCKS)
+    for heading in SECTIONS.values():
+        assert f"\n{heading}:\n" in SYSTEM_PROMPT
 
 
 async def test_a_quiet_dream_changes_nothing(make_dreamer, memory, conversation):
     memory.rewrite("about_me", "I'm Friday.")
     chat(conversation, "hi")
     llm = FakeLLM(
-        tool_reply(("rewrite", {"block": "about_me", "content": "I'm Friday."})),
+        tool_reply(
+            ("rewrite_section", {"section": "about_me", "content": "I'm Friday."}),
+            ("edit_section", {"section": "about_me", "old_text": "Friday", "new_text": "Friday"}),
+        ),
         text_reply(""),
     )
     assert await make_dreamer(llm).dream() == Dream(False, "")
-    assert json.loads(llm.requests[1]["messages"][-1]["content"]) == {"unchanged": "about_me"}
+    results = [json.loads(m["content"]) for m in llm.requests[1]["messages"][3:]]
+    assert results == [{"unchanged": "about_me"}, {"unchanged": "about_me"}]
     assert conversation.today() == []
 
 
 async def test_tool_errors_go_back_to_the_dreamer(make_dreamer, memory):
     llm = FakeLLM(
-        tool_reply(("rewrite", {"block": "about_user", "content": "x" * 4001})),
-        tool_reply(("rewrite", {"block": "about_user", "content": "Shishir."})),
+        tool_reply(("rewrite_section", {"section": "about_user", "content": "x" * 4001})),
+        tool_reply(
+            ("edit_section", {"section": "about_user", "old_text": "missing", "new_text": "x"})
+        ),
+        tool_reply(("rewrite_section", {"section": "about_user", "content": "Shishir."})),
         text_reply("Tidied up."),
     )
     assert await make_dreamer(llm).dream() == Dream(True, "Tidied up.")
-    error = json.loads(llm.requests[1]["messages"][-1]["content"])["error"]
-    assert error.startswith("ValueError: About the user would be 4,001 characters")
+    too_long = json.loads(llm.requests[1]["messages"][-1]["content"])["error"]
+    assert too_long.startswith("ValueError: About the user would be 4,001 characters")
+    empty = json.loads(llm.requests[2]["messages"][-1]["content"])["error"]
+    assert empty.startswith("ValueError: About the user is empty, so there's nothing to replace")
     assert memory.blocks()["about_user"] == "Shishir."
 
 
@@ -144,6 +188,7 @@ async def test_the_day_report(make_dreamer, memory, conversation, todos, clock):
     memory.rewrite("about_me", "I'm Friday.")
     memory.write_note("shopping-list", "eggs", "Things to buy")
     memory.write_note("old", "stale", "Something old")
+    memory.write_note("ideas", "voice notes", "Bot ideas")
     chat(conversation, "earlier")
     clock.advance(minutes=1)
     milk = todos.create("Buy milk")
@@ -170,10 +215,21 @@ async def test_the_day_report(make_dreamer, memory, conversation, todos, clock):
                         "type": "function",
                         "function": {"name": "delete_note", "arguments": '{"name": "gone"}'},
                     },
+                    {
+                        "id": "c3",
+                        "type": "function",
+                        "function": {
+                            "name": "edit_note",
+                            "arguments": json.dumps(
+                                {"name": "ideas", "old_text": "voice", "new_text": "Voice"}
+                            ),
+                        },
+                    },
                 ],
             },
             {"role": "tool", "tool_call_id": "c1", "content": "r" * 400},
             {"role": "tool", "tool_call_id": "c2", "content": '{"error": "..."}'},
+            {"role": "tool", "tool_call_id": "c3", "content": '{"edited": "..."}'},
             {"role": "assistant", "content": "Eggs."},
             {
                 "role": "assistant",
@@ -184,10 +240,22 @@ async def test_the_day_report(make_dreamer, memory, conversation, todos, clock):
     dreamer = make_dreamer(FakeLLM())
     report = dreamer.day_report(clock(), conversation.last_id())
     assert report.startswith("It's Sunday 27 September 2026, 14:01 (Asia/Kolkata).")
-    assert "## About me (11 / 3,000)\nI'm Friday." in report
-    assert "## About the user (0 / 4,000)\n(empty)" in report
-    assert "## Your notes\n- old (5): Something old\n- shopping-list (4): Things to buy" in report
-    assert "## Notes used today, as they are now\n### shopping-list: Things to buy\neggs" in report
+    # The sections and the list of notes are in the system prompt; the report has their sizes.
+    assert "I'm Friday." not in report
+    assert (
+        "## Sizes in characters\n"
+        "About you (about_me): 11 / 4,000\n"
+        "About the user (about_user): 0 / 4,000\n"
+        "Working memory (working_memory): 0 / 6,000\n"
+        "Note ideas: 11 / 6,000\n"
+        "Note old: 5 / 6,000\n"
+        "Note shopping-list: 4 / 6,000\n"
+    ) in report
+    assert (
+        "## Notes used today, as they are now\n"
+        "### shopping-list: Things to buy\neggs\n\n"
+        "### ideas: Bot ideas\nvoice notes\n"
+    ) in report
     assert "### old" not in report
     assert "User: [Sun 27 Sep 2026 14:00] earlier\nAssistant: Sure." in report
     assert '  [tool] read_note {"name": "shopping-list"}' in report

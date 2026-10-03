@@ -30,6 +30,7 @@ def test_schema_names():
         "delete_tag",
         "read_note",
         "write_note",
+        "edit_note",
         "delete_note",
     ]
 
@@ -175,10 +176,16 @@ async def test_note_tools(toolbox):
         "written": {"name": "shopping-list", "description": "Things to buy", "size": 4}
     }
     await call(toolbox, "write_note", name="shopping-list", content="eggs\nmilk")
+    edited = await call(
+        toolbox, "edit_note", name="shopping-list", old_text="milk", new_text="oat milk"
+    )
+    assert edited == {
+        "edited": {"name": "shopping-list", "description": "Things to buy", "size": 13}
+    }
     assert await call(toolbox, "read_note", name="shopping-list") == {
         "name": "shopping-list",
         "description": "Things to buy",
-        "content": "eggs\nmilk",
+        "content": "eggs\noat milk",
     }
     assert await call(toolbox, "delete_note", name="#shopping-list") == {"deleted": "shopping-list"}
 
@@ -188,3 +195,8 @@ async def test_note_errors_are_returned_to_the_llm(toolbox):
     assert missing["error"] == "LookupError: There's no note 'ideas'. Notes: none yet."
     no_description = await call(toolbox, "write_note", name="ideas", content="x")
     assert no_description["error"].startswith("ValueError: A new note needs a description")
+    await call(toolbox, "write_note", name="ideas", content="voice notes", description="Bot ideas")
+    no_match = await call(toolbox, "edit_note", name="ideas", old_text="Voice", new_text="x")
+    assert no_match["error"] == (
+        "ValueError: Note 'ideas' doesn't contain old_text; copy the passage exactly"
+    )

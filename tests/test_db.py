@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 
 from assistant import db
-from assistant.db import MIGRATIONS, Migration, MigrationError
+from assistant.db import ABOUT_ME_SEED, MIGRATIONS, Migration, MigrationError
 from tests.fakes import IST
 
 
@@ -22,7 +22,7 @@ def v2_database(path) -> None:
     conn.close()
 
 
-def v3_database(path) -> None:
+def v3_database(path, assistant: str = "Your name is Friday.") -> None:
     """A database as v3 left it (schema version 2), with memories and a profile."""
     conn = sqlite3.connect(path)
     db.migrate(conn, None, IST, MIGRATIONS[:2])
@@ -35,7 +35,8 @@ def v3_database(path) -> None:
     conn.execute(memory, ("Preparing for the GRE", None))
     conn.execute(
         "INSERT INTO profile (section, content, updated_at)"
-        " VALUES ('assistant', 'Your name is Friday.', 'then'), ('user', 'Shishir', 'then')"
+        " VALUES ('assistant', ?, 'then'), ('user', 'Shishir', 'then')",
+        (assistant,),
     )
     conn.commit()
     conn.close()
@@ -68,7 +69,7 @@ def test_new_database_gets_every_migration_and_no_backup(tmp_path):
         "tool_calls",
         "tool_call_id",
     ]
-    assert blocks(conn) == {"about_me": "", "about_user": "", "working_memory": ""}
+    assert blocks(conn) == {"about_me": ABOUT_ME_SEED, "about_user": "", "working_memory": ""}
     assert backups(tmp_path) == []
 
 
@@ -79,7 +80,11 @@ def test_v2_database_is_backed_up_and_upgraded_with_its_data(tmp_path):
     assert db.schema_version(conn) == 3
     row = conn.execute("SELECT title, priority FROM todos").fetchone()
     assert tuple(row) == ("Buy milk", 0)
-    assert blocks(conn) == {"about_me": "", "about_user": "Shishir", "working_memory": ""}
+    assert blocks(conn) == {
+        "about_me": ABOUT_ME_SEED,
+        "about_user": "Shishir",
+        "working_memory": "",
+    }
 
     [backup] = backups(tmp_path)
     assert backup.startswith("assistant-before-schema-3-") and backup.endswith(".db")
@@ -95,7 +100,7 @@ def test_v3_profile_and_memories_are_carried_over(tmp_path):
     conn = db.connect(str(path), IST)
     assert db.schema_version(conn) == 3
     assert blocks(conn) == {
-        "about_me": "Your name is Friday.",
+        "about_me": f"Your name is Friday.\n\n{ABOUT_ME_SEED}",
         "about_user": "Shishir",
         "working_memory": (
             "Imported memories (to tidy):\n- Shopping list: eggs, milk\n- Preparing for the GRE"
@@ -105,6 +110,19 @@ def test_v3_profile_and_memories_are_carried_over(tmp_path):
     assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 3
     [backup] = backups(tmp_path)
     assert backup.startswith("assistant-before-schema-3-")
+
+
+@pytest.mark.parametrize(
+    ("assistant", "about_me"),
+    [
+        (" \n", ABOUT_ME_SEED),
+        ("\n Your name is Friday.  \n", f"Your name is Friday.\n\n{ABOUT_ME_SEED}"),
+    ],
+)
+def test_about_me_gets_its_seed_after_the_old_profile(tmp_path, assistant, about_me):
+    path = tmp_path / "assistant.db"
+    v3_database(path, assistant)
+    assert blocks(db.connect(str(path), IST))["about_me"] == about_me
 
 
 def test_up_to_date_database_is_not_backed_up_again(tmp_path):

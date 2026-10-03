@@ -1,6 +1,6 @@
-"""The dreamer: at night the assistant looks back on the day and rewrites what it carries into
-tomorrow (its three blocks and its notes). A successful dream also ends the day's conversation,
-so the next day starts fresh."""
+"""The dreamer: at night the assistant looks back on the day and updates what it carries into
+tomorrow (its three sections and its notes). A successful dream also ends the day's
+conversation, so the next day starts fresh."""
 
 import asyncio
 import json
@@ -11,6 +11,7 @@ from datetime import datetime, time, timedelta, tzinfo
 
 from openai import AsyncOpenAI
 
+from assistant.agent import build_system_prompt
 from assistant.commands import format_todo
 from assistant.conversation import Conversation
 from assistant.memory import BLOCKS, NOTE_MAX_LENGTH, Memory
@@ -25,14 +26,19 @@ RESULT_PREVIEW = 300
 
 logger = logging.getLogger(__name__)
 
-DREAM_PROMPT = f"""\
-You are a personal assistant and companion for one person, talking with them over Telegram \
-during the day. The user's message below holds everything you carry from day to day, and \
-today's conversation.
+# Each section's name in the tools, and its heading in the system prompt.
+SECTIONS = {
+    "about_me": "About you",
+    "about_user": "About the user",
+    "working_memory": "Working memory",
+}
 
+# The dreamer's system prompt is the assistant's own system prompt followed by these
+# instructions: the same assistant, doing something else.
+DREAM_INSTRUCTIONS = f"""\
 It's the end of the day and the user is asleep. This is your quiet time: look back on the day, \
 think it over, and shape what you'll carry into tomorrow. Tomorrow you'll remember nothing of \
-today's conversation, only your three sections and your notes.
+today's conversation, only your three sections and your notes. The day is in the message below.
 
 Take your time with it:
 - What did I do today, and how did it go?
@@ -43,47 +49,77 @@ change about how I am?
 
 Your memory is yours to run; organise it however you think best so tomorrow-you has what it \
 needs at hand:
-- "About me" is who you are, in your own words.
+- "About you" is who you are and how you work with the user, including what they've asked of \
+you. Write it in your own words, as "I".
 - "About the user" is who they are and what you think of them: what will still be true in a \
 few months.
 - "Working memory" is what's going on now: what's active and will change or end.
-- These three are always in front of you, so they cost something on every message and have \
-limits ({", ".join(f"{heading} {limit:,}" for heading, limit in BLOCKS.values())} characters). \
-Notes are out of sight: tomorrow-you sees only each note's name and one-line description, so a \
-note is only found if its description makes clear when it's relevant. A note holds up to \
-{NOTE_MAX_LENGTH:,} characters.
+- These three are always in front of you, so they cost something on every message, and each \
+has a limit (their sizes are in the message below). Notes are out of sight: tomorrow-you sees \
+only each note's name and one-line description, so a note is only found if its description \
+makes clear when it's relevant. A note holds up to {NOTE_MAX_LENGTH:,} characters.
 - Small and needed often belongs in a section. Long, or rarely needed, belongs in a note. Long \
 but needed often: a short summary in a section, with the detail in a note. Let go of what's no \
 longer useful; forgetting is part of the job.
 - Todos are kept separately, so there's no need to copy them into your memory.
 
-Use rewrite to replace a section with its new full text, and the note tools to create, change \
-or remove notes (to rename a note, write it under the new name and delete the old one). Rewrite \
-a section only if it has really changed, and write it the way you'd want to find it tomorrow: \
-lasting understanding, not a diary of the day. Keep what's still true even if it didn't come up \
-today.
+Change what has changed with edit_section and edit_note, and leave the rest as it is. Fill an \
+empty section with rewrite_section. Otherwise rewrite a whole section or note (write_note) only \
+to reorganise or condense it. To rename a note, write it under the new name and delete the old \
+one. Write the way you'd want to find it tomorrow: lasting understanding, not a diary of the \
+day. Keep what's still true even if it didn't come up today.
 
 When you're done, reply with a sentence or two for the user about the day, which they'll read in \
-the morning. If nothing changed, reply with nothing.
+the morning. If you changed how you work, say so. If nothing changed, reply with nothing.
 """
 
-REWRITE_SCHEMA = {
+_SECTION = {
+    "type": "string",
+    "enum": list(SECTIONS),
+    "description": "; ".join(f"{name} is {heading}" for name, heading in SECTIONS.items()) + ".",
+}
+EDIT_SECTION_SCHEMA = {
     "type": "function",
     "function": {
-        "name": "rewrite",
-        "description": "Replace one of your three sections with its new full text.",
+        "name": "edit_section",
+        "description": "Change part of one of your sections by replacing one exact passage."
+        " old_text must appear exactly once in the section.",
         "parameters": {
             "type": "object",
             "properties": {
-                "block": {"type": "string", "enum": list(BLOCKS)},
-                "content": {"type": "string", "description": "The section's full new text."},
+                "section": _SECTION,
+                "old_text": {
+                    "type": "string",
+                    "description": "The passage to replace, copied exactly.",
+                },
+                "new_text": {
+                    "type": "string",
+                    "description": "What replaces it; empty to remove it.",
+                },
             },
-            "required": ["block", "content"],
+            "required": ["section", "old_text", "new_text"],
             "additionalProperties": False,
         },
     },
 }
-DREAM_SCHEMAS = [REWRITE_SCHEMA, *NOTE_SCHEMAS]
+REWRITE_SECTION_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "rewrite_section",
+        "description": "Replace one of your sections with its new full text, to reorganise or"
+        " condense it.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "section": _SECTION,
+                "content": {"type": "string", "description": "The section's full new text."},
+            },
+            "required": ["section", "content"],
+            "additionalProperties": False,
+        },
+    },
+}
+DREAM_SCHEMAS = [EDIT_SECTION_SCHEMA, REWRITE_SECTION_SCHEMA, *NOTE_SCHEMAS]
 _NOTE_TOOLS = {schema["function"]["name"] for schema in NOTE_SCHEMAS}
 
 
@@ -147,12 +183,18 @@ class Dreamer:
     async def _reflect(self, now: datetime, cutoff: int) -> Dream:
         changed = False
 
-        async def rewrite(block: str, content: str) -> dict:
+        def section_result(section: str, section_changed: bool, verb: str) -> dict:
             nonlocal changed
-            if not self.memory.rewrite(block, content):
-                return {"unchanged": block}
+            if not section_changed:
+                return {"unchanged": section}
             changed = True
-            return {"rewritten": block, "size": len(self.memory.blocks()[block])}
+            return {verb: section, "size": len(self.memory.blocks()[section])}
+
+        async def edit_section(section: str, old_text: str, new_text: str) -> dict:
+            return section_result(section, self.memory.edit(section, old_text, new_text), "edited")
+
+        async def rewrite_section(section: str, content: str) -> dict:
+            return section_result(section, self.memory.rewrite(section, content), "rewritten")
 
         async def read_note(name: str) -> dict:
             return self.memory.read_note(name)
@@ -163,6 +205,12 @@ class Dreamer:
             changed = True
             return {"written": written}
 
+        async def edit_note(name: str, old_text: str, new_text: str) -> dict:
+            nonlocal changed
+            edited = self.memory.edit_note(name, old_text, new_text)
+            changed = True
+            return {"edited": edited}
+
         async def delete_note(name: str) -> dict:
             nonlocal changed
             deleted = self.memory.delete_note(name)
@@ -170,13 +218,17 @@ class Dreamer:
             return {"deleted": deleted}
 
         handlers = {
-            "rewrite": rewrite,
+            "edit_section": edit_section,
+            "rewrite_section": rewrite_section,
             "read_note": read_note,
             "write_note": write_note,
+            "edit_note": edit_note,
             "delete_note": delete_note,
         }
+        # Built fresh, so notes and tags created today are listed.
+        system = build_system_prompt(self.memory, self.todos.tags, self.tz)
         messages: list[dict] = [
-            {"role": "system", "content": DREAM_PROMPT},
+            {"role": "system", "content": f"{system}\n{DREAM_INSTRUCTIONS}"},
             {"role": "user", "content": self.day_report(now, cutoff)},
         ]
         for _ in range(MAX_ROUNDS):
@@ -211,19 +263,24 @@ class Dreamer:
         raise DreamError(f"Stopped after {MAX_ROUNDS} rounds without finishing")
 
     def day_report(self, now: datetime, cutoff: int) -> str:
-        """Everything the dreamer looks at: its memory, today's conversation and todos."""
+        """The day to look back on: today's conversation, the notes it touched and what
+        happened to todos. The sections and the list of notes are in the system prompt; this
+        adds their sizes."""
         local = now.astimezone(self.tz)
         rows = self.conversation.rows(up_to=cutoff)
         blocks = self.memory.blocks()
-        parts = [f"It's {local:%A %d %B %Y, %H:%M} ({self.tz})."]
-        for name, (heading, limit) in BLOCKS.items():
-            content = blocks[name]
-            parts.append(f"## {heading} ({len(content):,} / {limit:,})\n{content or '(empty)'}")
-        listing = "\n".join(
-            f"- {note['name']} ({note['size']:,}): {note['description']}"
+        sizes = [
+            f"{SECTIONS[name]} ({name}): {len(blocks[name]):,} / {limit:,}"
+            for name, (_, limit) in BLOCKS.items()
+        ]
+        sizes += [
+            f"Note {note['name']}: {note['size']:,} / {NOTE_MAX_LENGTH:,}"
             for note in self.memory.notes()
-        )
-        parts.append(f"## Your notes\n{listing or '(no notes yet)'}")
+        ]
+        parts = [
+            f"It's {local:%A %d %B %Y, %H:%M} ({self.tz}).",
+            "## Sizes in characters\n" + "\n".join(sizes),
+        ]
         used = self._notes_used(rows)
         if used:
             parts.append(

@@ -3,6 +3,7 @@ from datetime import date, datetime
 import pytest
 
 from assistant import commands
+from assistant.db import ABOUT_ME_SEED
 from assistant.memory import Memory
 from assistant.todos import Todos
 from tests.fakes import IST
@@ -138,7 +139,7 @@ def test_todos_groups_each_todo_once(todos, clock):
 def test_notes(conn, clock):
     memory = Memory(conn, clock)
     assert commands.notes_text(memory) == (
-        "About me (0 / 3,000)\n(empty)\n\n"
+        f"About me ({len(ABOUT_ME_SEED):,} / 4,000)\n{ABOUT_ME_SEED}\n\n"
         "About the user (0 / 4,000)\n(empty)\n\n"
         "Working memory (0 / 6,000)\n(empty)\n\n"
         "Notes\n(no notes yet)"
@@ -146,7 +147,7 @@ def test_notes(conn, clock):
     memory.rewrite("about_me", "I'm Friday.")
     memory.write_note("shopping-list", "eggs\nmilk", "Things to buy")
     text = commands.notes_text(memory)
-    assert text.startswith("About me (11 / 3,000)\nI'm Friday.\n\n")
+    assert text.startswith("About me (11 / 4,000)\nI'm Friday.\n\n")
     assert text.endswith("Notes\n- shopping-list (9): Things to buy")
 
 
