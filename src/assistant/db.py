@@ -153,18 +153,12 @@ MIGRATIONS = (
                 summary TEXT,
                 error TEXT
             )""",
-            # The old profile becomes the first two blocks. About me keeps what the old profile
-            # said about the assistant and gets the starting text after it.
+            # About me starts with the seed, and About the user starts empty.
             f"""INSERT INTO blocks (name, content, updated_at)
-            SELECT 'about_me',
-                COALESCE((SELECT trim(content, char(32, 9, 10, 13)) || char(10, 10) FROM profile
-                    WHERE section = 'assistant' AND trim(content, char(32, 9, 10, 13)) <> ''), '')
-                    || {_sql_string(ABOUT_ME_SEED)},
+            SELECT 'about_me', {_sql_string(ABOUT_ME_SEED)},
                 strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')""",
             """INSERT INTO blocks (name, content, updated_at)
-            SELECT 'about_user',
-                COALESCE((SELECT content FROM profile WHERE section = 'user'), ''),
-                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')""",
+            SELECT 'about_user', '', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')""",
             # Old memories land in working memory as-is, for the first dream to sort out.
             """INSERT INTO blocks (name, content, updated_at)
             SELECT 'working_memory',
@@ -172,6 +166,8 @@ MIGRATIONS = (
                     || group_concat('- ' || content, char(10)), ''),
                 strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
             FROM (SELECT content FROM memories WHERE deleted_at IS NULL ORDER BY id)""",
+            # The profile was never used, and the blocks replace it.
+            "DROP TABLE profile",
         ),
     ),
 )
