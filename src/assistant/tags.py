@@ -10,16 +10,17 @@ MAX_LENGTH = 30
 MAX_PER_TODO = 10
 
 
-def normalize(name: str) -> str:
-    """ "#Travel Plans" -> "travel-plans". Raises ValueError for anything else invalid."""
+def normalize(name: str, kind: str = "Tag", max_length: int = MAX_LENGTH) -> str:
+    """ "#Travel Plans" -> "travel-plans". Raises ValueError for anything else invalid. Also
+    used for note names, with a different kind and length."""
     tag = "-".join(name.strip().removeprefix("#").lower().split())
     if not tag:
-        raise ValueError("Tag name must not be empty")
-    if len(tag) > MAX_LENGTH:
-        raise ValueError(f"Tag {tag!r} is longer than {MAX_LENGTH} characters")
+        raise ValueError(f"{kind} name must not be empty")
+    if len(tag) > max_length:
+        raise ValueError(f"{kind} {tag!r} is longer than {max_length} characters")
     if not all(part and all(map(_word_character, part)) for part in tag.split("-")):
         raise ValueError(
-            f"Tag {tag!r} is invalid; use letters and digits, with hyphens between words"
+            f"{kind} {tag!r} is invalid; use letters and digits, with hyphens between words"
         )
     return tag
 

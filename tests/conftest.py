@@ -1,7 +1,7 @@
 import pytest
 
 from assistant import db
-from tests.fakes import FakeClock, FakeEmbedder
+from tests.fakes import FakeClock
 
 
 @pytest.fixture
@@ -14,8 +14,3 @@ def conn():
 @pytest.fixture
 def clock():
     return FakeClock()
-
-
-@pytest.fixture
-def embedder():
-    return FakeEmbedder()

@@ -7,9 +7,9 @@ from assistant import db
 from assistant.agent import Agent
 from assistant.bot import TelegramBot
 from assistant.config import ConfigError, load_config
-from assistant.embeddings import Embedder
-from assistant.memories import Memories
-from assistant.profile import Profile
+from assistant.conversation import Conversation
+from assistant.dreamer import Dreamer
+from assistant.memory import Memory
 from assistant.todos import Todos
 from assistant.tools import Toolbox
 
@@ -30,30 +30,30 @@ def main() -> None:
         conn = db.connect(config.db_path, config.timezone)
     except db.MigrationError as e:
         sys.exit(f"Database error: {e}")
-    embedder = Embedder(config.embedding_base_url, config.embedding_api_key, config.embedding_model)
-    memories = Memories(conn, embedder)
-    if other := memories.count_other_models():
-        sys.exit(
-            f"Some memories ({other}) were embedded with a different model than"
-            f" EMBEDDING_MODEL={config.embedding_model}. Re-embedding isn't supported, so set"
-            " EMBEDDING_MODEL back to the model they were created with."
-        )
 
     todos = Todos(conn, config.timezone)
-    profile = Profile(conn)
-    toolbox = Toolbox(memories, todos, profile, config.timezone)
-    llm = AsyncOpenAI(base_url=config.llm_base_url, api_key=config.llm_api_key, timeout=120)
+    memory = Memory(conn)
+    conversation = Conversation(conn)
     agent = Agent(
-        llm,
+        AsyncOpenAI(base_url=config.llm_base_url, api_key=config.llm_api_key, timeout=120),
         config.llm_model,
-        toolbox,
-        profile,
+        Toolbox(todos, memory, config.timezone),
+        memory,
         todos.tags,
+        conversation,
         config.timezone,
-        config.history_messages,
+    )
+    # A reasoning model reflecting on a whole day can take a while.
+    dreamer = Dreamer(
+        AsyncOpenAI(base_url=config.llm_base_url, api_key=config.llm_api_key, timeout=900),
+        config.dream_model,
+        memory,
+        conversation,
+        todos,
+        config.timezone,
     )
     TelegramBot(
-        config.telegram_bot_token, config.telegram_allowed_user_id, agent, todos, memories
+        config.telegram_bot_token, config.telegram_allowed_user_id, agent, todos, memory, dreamer
     ).run()
 
 

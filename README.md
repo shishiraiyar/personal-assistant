@@ -1,18 +1,27 @@
 # Personal assistant
 
-A small, self-hosted personal AI assistant that lives in Telegram. It remembers useful long-term
-information about you, keeps track of what you need to do, and reminds you about things at
-specific times. See [DESIGN.md](DESIGN.md) for the design.
+A small, self-hosted personal AI assistant that lives in Telegram. It gets to know you over
+time, keeps track of what you need to do, and reminds you about things at specific times. See
+[DESIGN.md](DESIGN.md) for the design.
 
-It's one Python process: a Telegram bot, a tool-calling LLM, SQLite for all state, and a loop
-that sends due reminders every 30 seconds without involving the LLM.
+It's one Python process: a Telegram bot, a tool-calling LLM, SQLite for all state, a loop that
+sends due reminders every 30 seconds without involving the LLM, and a nightly reflection that
+rewrites what the assistant remembers.
 
 ## What it does
 
-- **Memories**: the LLM decides what's worth remembering and searches memories only when a
-  conversation needs them. Search combines keyword matching (SQLite FTS5) with embeddings.
-- **Profile**: two short blocks, one about the assistant (name, personality) and one about
-  you, that are included with every message. Tell it "your name is Friday" and it sticks.
+- **Memory**: the assistant carries three short sections in every prompt:
+  - **About me**: who it is, in its own words, including its name, personality and standing
+    instructions;
+  - **About the user**: who you are and what it thinks of you;
+  - **Working memory**: what's going on now.
+
+  You don't need to tell it to remember things. Every night it reflects on the day and rewrites
+  these sections (see "The nightly reflection" below).
+- **Notes**: named pages on one topic, like `shopping-list` or `bot-feature-ideas`. Only their
+  names and one-line descriptions are in the prompt; the assistant reads a note when it's
+  relevant. It can read and write notes during the day ("add eggs to my shopping list"), and
+  tidies them at night.
 - **Todos**: tasks and reminders in one. A todo can be due on a day, in a week or in a month
   (or have no date), and can have a reminder at a specific time. "Remind me to buy milk at
   5 PM" is a todo for today with a 17:00 reminder. When a reminder is due, the todo's title is
@@ -32,24 +41,40 @@ that sends due reminders every 30 seconds without involving the LLM.
 - **Commands** that skip the LLM:
   - `/today [filter]`: overdue todos and today's todos, e.g. `/today !work`.
   - `/todos [filter]`: all open todos, grouped, e.g. `/todos shopping !work`.
-  - `/memories [query]`: recent memories, or a search.
-  - `/new`: start a new conversation (memories, profile and todos are kept).
+  - `/notes [name]`: the three sections with their sizes and the list of notes, or one note.
+  - `/dream`: reflect on the day right now and start a fresh conversation (mainly for
+    testing; the reflection normally runs at night).
 - Only messages from your Telegram user ID are answered. Only text messages are supported.
 
-Failures are reported, not hidden. If the embeddings API is down, memories can't be saved or
-searched and the assistant tells you so. Unexpected errors are sent to you on Telegram.
+Failures are reported, not hidden. Unexpected errors are sent to you on Telegram.
 
-## Conversation history and cost
+## The nightly reflection
 
-- The last 50 of your messages (each with the tool calls and reply it led to) and sent
-  reminders are kept as context. Past 50, the oldest 25 are dropped at once. History lives in
-  memory, so a restart clears it, and so does `/new`.
-- Each message you send is stamped with its local time, and the system prompt holds no clock.
-  Within a burst of messages, everything before your new message is identical to the previous
-  request, so the provider can serve it from its prompt cache at a much lower price.
-- Provider caches expire after a few minutes of inactivity, so the first message after a
-  pause pays full price for the whole history. Use `/new` when you switch to something
-  unrelated.
+- At 04:00 (in `TIMEZONE`), if you've talked to the assistant since its last reflection, it
+  looks back on the day using `DREAM_MODEL`. It reads its three sections, its notes, the day's
+  conversation and what happened to your todos, then rewrites the sections that have changed
+  and organises its notes.
+- If anything changed, it sends you a sentence or two about the day, silently (no notification
+  sound).
+- A successful reflection ends the day's conversation, so the next day starts fresh, carrying
+  only the three sections and the notes.
+- If it fails, it tells you, keeps the day's conversation, and tries again the next night, at
+  the next restart, or when you run `/dream`. If the assistant was down at 04:00, the
+  reflection runs when it starts.
+- Every change to a section or a note keeps the previous version in the database.
+
+## Conversation and cost
+
+- Each request contains the system prompt (instructions, the three sections, the list of notes
+  and tags) and today's conversation. There's no limit on the conversation's length; it ends
+  with the nightly reflection.
+- Today's conversation is saved as it happens, so restarts and deploys don't lose it. The
+  whole conversation log is kept permanently.
+- The system prompt stays the same all day: notes and tags created during the day appear in it
+  after the next reflection. Each message you send is stamped with its local time instead of
+  putting a clock in the prompt. Within a burst of messages, everything before your new message
+  is identical to the previous request, so the provider can serve it from its prompt cache at a
+  much lower price.
 - Claude models only cache when the request marks what to cache. If you use one through
   LiteLLM, its `cache_control_injection_points` setting can add those markers.
 
@@ -95,8 +120,8 @@ After publishing, the workflow also asks Watchtower on the server
 (`watchtower.shishira.com`) to update the container, using the `WATCHTOWER_TOKEN` repository
 secret. Watchtower needs credentials for ghcr.io to pull the private image. It answers
 "OK" even if the update fails, so a passing workflow doesn't prove the new version is running;
-check `docker compose logs`. Each update restarts the assistant, which clears the current
-conversation.
+check `docker compose logs`. Each update restarts the assistant; today's conversation is saved,
+so it continues where it left off.
 
 The database lives in `./data/assistant.db` next to `docker-compose.yml`. To run a locally built
 image instead, build it with the same tag:
@@ -136,13 +161,20 @@ To undo an upgrade that went wrong: stop the assistant, copy the backup over
 `data/assistant.db`, and run the previous image.
 
 Upgrading from v1 isn't supported: v2 replaced the `tasks` and `reminders` tables, so a v1
-database has to be deleted (which also deletes its memories).
+database has to be deleted.
+
+### Upgrading to the notes and nightly reflection (schema 3)
+
+- Set `DREAM_MODEL` in `.env` (required). `EMBEDDING_*` and `HISTORY_MESSAGES` are no longer
+  used and can be removed.
+- The old profile becomes "About me" and "About the user". Your old memories are copied, as
+  they were, into "Working memory" under "Imported memories (to tidy)".
+- Run `/dream` once after deploying: the assistant sorts the imported memories into its sections
+  and notes. Until then, "Working memory" may be over its size limit.
+- The old memory and profile tables stay in the database, unused.
 
 ## Things to know
 
-- **Embedding model**: every memory stores the model it was embedded with. If you change
-  `EMBEDDING_MODEL` after memories exist, the assistant refuses to start, because there's no
-  re-embedding yet.
 - **Missed reminders**: reminders that came due while the assistant was down are sent on the
   first check after it starts, with a note saying when they were due.
 - **Lockfile**: `uv.lock` isn't committed yet, so the Docker build resolves the latest
@@ -162,8 +194,8 @@ sqlite3 data/assistant.db ".backup 'backups/assistant-$(date +%F).db'"
 
 ## Roadmap
 
-- **v4**: recurring reminders, a cheap router in front of the main LLM, Done/Snooze buttons on
-  reminders, voice notes.
-- **Later**: boolean tag filters (`||` and parentheses), forgetting the conversation after a
-  pause, separate conversations using Telegram's threaded mode (topics in the private chat
-  with the bot), and a dedicated UI.
+- **Next**: recurring reminders, a cheap router in front of the main LLM, Done/Snooze buttons
+  on reminders, voice notes.
+- **Later**: boolean tag filters (`||` and parentheses), searching past conversations,
+  separate conversations using Telegram's threaded mode (topics in the private chat with the
+  bot), and a dedicated UI.

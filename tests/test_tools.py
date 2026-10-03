@@ -2,18 +2,15 @@ import json
 
 import pytest
 
-from assistant.memories import Memories
-from assistant.profile import Profile
+from assistant.memory import Memory
 from assistant.todos import Todos
 from assistant.tools import SCHEMAS, Toolbox
 from tests.fakes import IST
 
 
 @pytest.fixture
-def toolbox(conn, embedder, clock):
-    return Toolbox(
-        Memories(conn, embedder, clock), Todos(conn, IST, clock), Profile(conn, clock), IST
-    )
+def toolbox(conn, clock):
+    return Toolbox(Todos(conn, IST, clock), Memory(conn, clock), IST)
 
 
 async def call(toolbox: Toolbox, tool: str, **args) -> dict:
@@ -23,10 +20,6 @@ async def call(toolbox: Toolbox, tool: str, **args) -> dict:
 def test_schema_names():
     names = [schema["function"]["name"] for schema in SCHEMAS]
     assert names == [
-        "search_memory",
-        "create_memory",
-        "update_memory",
-        "delete_memory",
         "create_todo",
         "list_todos",
         "update_todo",
@@ -35,7 +28,9 @@ def test_schema_names():
         "create_tag",
         "rename_tag",
         "delete_tag",
-        "update_profile",
+        "read_note",
+        "write_note",
+        "delete_note",
     ]
 
 
@@ -172,35 +167,24 @@ async def test_malformed_arguments(toolbox):
     assert "JSON object" in json.loads(await toolbox.call("list_todos", "[1]"))["error"]
 
 
-async def test_memory_tools(toolbox):
-    created = await call(toolbox, "create_memory", content="Wants to run a marathon in 2027")
-    memory_id = created["created"]["id"]
-    found = await call(toolbox, "search_memory", query="marathon")
-    assert found == {
-        "memories": [
-            {
-                "id": memory_id,
-                "content": "Wants to run a marathon in 2027",
-                "updated_at": "2026-09-27T14:00+05:30",
-            }
-        ]
+async def test_note_tools(toolbox):
+    written = await call(
+        toolbox, "write_note", name="Shopping List", content="eggs", description="Things to buy"
+    )
+    assert written == {
+        "written": {"name": "shopping-list", "description": "Things to buy", "size": 4}
     }
-    await call(toolbox, "update_memory", id=memory_id, content="Wants to run a marathon in 2028")
-    assert await call(toolbox, "delete_memory", id=memory_id) == {"deleted": memory_id}
-    assert await call(toolbox, "search_memory", query="marathon") == {"memories": []}
-
-
-async def test_embedding_failure_is_reported_and_nothing_is_stored(toolbox, embedder, conn):
-    embedder.fail = True
-    result = await call(toolbox, "create_memory", content="Likes jazz")
-    assert result["error"].startswith("EmbeddingError: ")
-    assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 0
-
-
-async def test_update_profile(toolbox):
-    assert await call(toolbox, "update_profile", section="assistant", content="Name: Friday") == {
-        "updated": "assistant"
+    await call(toolbox, "write_note", name="shopping-list", content="eggs\nmilk")
+    assert await call(toolbox, "read_note", name="shopping-list") == {
+        "name": "shopping-list",
+        "description": "Things to buy",
+        "content": "eggs\nmilk",
     }
-    assert toolbox.profile.get()["assistant"] == "Name: Friday"
-    too_long = await call(toolbox, "update_profile", section="user", content="x" * 1001)
-    assert too_long["error"].startswith("ValueError: The user block is 1001 characters")
+    assert await call(toolbox, "delete_note", name="#shopping-list") == {"deleted": "shopping-list"}
+
+
+async def test_note_errors_are_returned_to_the_llm(toolbox):
+    missing = await call(toolbox, "read_note", name="ideas")
+    assert missing["error"] == "LookupError: There's no note 'ideas'. Notes: none yet."
+    no_description = await call(toolbox, "write_note", name="ideas", content="x")
+    assert no_description["error"].startswith("ValueError: A new note needs a description")

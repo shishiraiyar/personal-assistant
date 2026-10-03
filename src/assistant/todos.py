@@ -214,6 +214,22 @@ class Todos:
                 "UPDATE todos SET reminded_at = ? WHERE id = ?", (to_iso(now), todo_id)
             )
 
+    def activity_since(self, moment: datetime) -> dict[str, list[dict]]:
+        """Todos created, completed and deleted since a moment, deleted ones included."""
+        since = to_iso(moment)
+        activity = {}
+        for kind, column in (
+            ("created", "created_at"),
+            ("completed", "completed_at"),
+            ("deleted", "deleted_at"),
+        ):
+            rows = self.conn.execute(
+                f"SELECT {_COLUMNS} FROM todos WHERE {column} >= ? ORDER BY {column}, id",
+                (since,),
+            ).fetchall()
+            activity[kind] = [self._row(row) for row in rows]
+        return activity
+
     def _link(self, todo_id: int, tag_ids: list[int]) -> None:
         self.conn.executemany(
             "INSERT INTO todo_tags (todo_id, tag_id) VALUES (?, ?)",

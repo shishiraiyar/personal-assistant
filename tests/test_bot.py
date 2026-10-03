@@ -6,7 +6,8 @@ from telegram.error import Conflict, NetworkError, TimedOut
 from telegram.ext import CommandHandler
 
 from assistant.bot import COMMANDS, TelegramBot, split_message
-from assistant.memories import Memories
+from assistant.dreamer import Dream
+from assistant.memory import Memory
 from assistant.todos import Todos
 from tests.fakes import IST
 
@@ -22,25 +23,36 @@ class FakeAgent:
     def __init__(self, reply: str):
         self._reply = reply
         self.received: list[str] = []
-        self.resets = 0
+        self.refreshes = 0
 
     async def reply(self, text: str) -> str:
         self.received.append(text)
         return self._reply
 
-    def reset(self) -> None:
-        self.resets += 1
+    def refresh(self) -> None:
+        self.refreshes += 1
+
+
+class FakeDreamer:
+    result: Dream | Exception = Dream(False, "")
+
+    async def dream(self) -> Dream:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
 
 
 @pytest.fixture
-def bot(monkeypatch, conn, clock, embedder):
+def bot(monkeypatch, conn, clock):
     todos = Todos(conn, IST, clock)
-    memories = Memories(conn, embedder, clock)
-    bot = TelegramBot("123456:TEST-TOKEN", 42, FakeAgent("x" * 5000), todos, memories)
+    memory = Memory(conn, clock)
+    bot = TelegramBot("123456:TEST-TOKEN", 42, FakeAgent("x" * 5000), todos, memory, FakeDreamer())
     bot.sent_to_user = []
+    bot.silent = []
 
-    async def send_to_user(text: str) -> None:
+    async def send_to_user(text: str, silent: bool = False) -> None:
         bot.sent_to_user.append(text)
+        bot.silent.append(silent)
 
     monkeypatch.setattr(bot, "send_to_user", send_to_user)
     return bot
@@ -82,14 +94,15 @@ def test_commands_are_registered_and_skip_the_llm(bot, monkeypatch):
     assert handler_for(bot, message(bot, 42, "/today")).callback == bot._on_today
     assert handler_for(bot, message(bot, 42, "/today !work")).callback == bot._on_today
     assert handler_for(bot, message(bot, 42, "/todos shopping")).callback == bot._on_todos
-    assert handler_for(bot, message(bot, 42, "/memories jazz")).callback == bot._on_memories
-    assert handler_for(bot, message(bot, 42, "/new")).callback == bot._on_new
+    assert handler_for(bot, message(bot, 42, "/notes shopping-list")).callback == bot._on_notes
+    assert handler_for(bot, message(bot, 42, "/dream")).callback == bot._on_dream
     assert handler_for(bot, message(bot, 42, "/start")).callback == bot._on_text
+    assert handler_for(bot, message(bot, 42, "/new")).callback == bot._on_text
     assert handler_for(bot, message(bot, 42, "what's on today?")).callback == bot._on_text
     assert handler_for(bot, message(bot, 7, "/today")) is None
-    assert handler_for(bot, message(bot, 7, "/new")) is None
+    assert handler_for(bot, message(bot, 7, "/dream")) is None
     assert handler_for(bot, message(bot, 7, "hi")) is None
-    assert [command.command for command in COMMANDS] == ["today", "todos", "memories", "new"]
+    assert [command.command for command in COMMANDS] == ["today", "todos", "notes", "dream"]
 
 
 async def test_command_replies(bot):
@@ -100,28 +113,69 @@ async def test_command_replies(bot):
 
     update = SimpleNamespace(message=SimpleNamespace(reply_text=reply_text))
     bot.todos.tags.create("travel")
+    bot.memory.write_note("shopping-list", "eggs", "Things to buy")
     await bot._on_today(update, SimpleNamespace(args=[]))
     await bot._on_today(update, SimpleNamespace(args=["!travel"]))
     await bot._on_todos(update, SimpleNamespace(args=[]))
     await bot._on_todos(update, SimpleNamespace(args=["travel"]))
     await bot._on_todos(update, SimpleNamespace(args=["!travel"]))
     await bot._on_todos(update, SimpleNamespace(args=["trips"]))
-    await bot._on_memories(update, SimpleNamespace(args=["jazz"]))
-    await bot._on_memories(update, SimpleNamespace(args=[]))
-    await bot._on_new(update, None)
-    assert replies == [
+    await bot._on_notes(update, SimpleNamespace(args=["shopping-list"]))
+    await bot._on_notes(update, SimpleNamespace(args=[]))
+    assert replies[:7] == [
         "Nothing for today.",
         "Nothing for today matching '!travel'.",
         "No open todos.",
         "No open todos matching 'travel'.",
         "No open todos matching '!travel'.",
         "There's no tag 'trips'. Tags: travel.",
-        "No memories match that.",
-        "No memories yet.",
-        "Started a new conversation.",
+        "shopping-list: Things to buy\n\neggs",
     ]
+    assert replies[7].endswith("Notes\n- shopping-list (4): Things to buy")
     assert bot.agent.received == []
-    assert bot.agent.resets == 1
+
+
+@pytest.mark.parametrize(
+    ("dream", "reply"),
+    [
+        (Dream(True, "Learned about your GRE."), "Learned about your GRE."),
+        (Dream(True, ""), "Done. I've updated my notes."),
+        (Dream(False, ""), "Done. Nothing changed; starting a fresh conversation."),
+    ],
+)
+async def test_dream_command(bot, dream, reply):
+    replies = []
+
+    async def reply_text(text):
+        replies.append(text)
+
+    bot.dreamer.result = dream
+    await bot._on_dream(SimpleNamespace(message=SimpleNamespace(reply_text=reply_text)), None)
+    assert replies == ["Reflecting on the day. This can take a minute.", reply]
+    assert bot.agent.refreshes == 1
+
+
+async def test_a_failed_dream_command_keeps_the_day(bot):
+    replies = []
+
+    async def reply_text(text):
+        replies.append(text)
+
+    bot.dreamer.result = ConnectionError("LLM down")
+    await bot._on_dream(SimpleNamespace(message=SimpleNamespace(reply_text=reply_text)), None)
+    assert replies[-1] == (
+        "Reflection failed: ConnectionError: LLM down. Today's conversation is kept."
+    )
+    assert bot.agent.refreshes == 0
+
+
+async def test_nightly_dream_refreshes_and_reports_silently(bot):
+    await bot._after_nightly_dream(Dream(True, "Learned about your GRE."))
+    await bot._after_nightly_dream(Dream(False, ""))
+    await bot._after_nightly_dream(Dream(True, ""))
+    assert bot.agent.refreshes == 3
+    assert bot.sent_to_user == ["Learned about your GRE."]
+    assert bot.silent == [True]
 
 
 async def test_long_replies_are_split(bot):

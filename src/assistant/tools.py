@@ -1,14 +1,31 @@
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import tzinfo
 
-from assistant.memories import MAX_LIMIT, Memories
-from assistant.profile import MAX_LENGTH as PROFILE_MAX_LENGTH
-from assistant.profile import SECTIONS, Profile
+from assistant.memory import NOTE_MAX_LENGTH, Memory
 from assistant.timeutil import parse_date, parse_local_datetime, to_local_iso
 from assistant.todos import PERIODS, PRIORITIES, VIEWS, Todos
 
 logger = logging.getLogger(__name__)
+
+
+async def run_tool(
+    handlers: dict[str, Callable[..., Awaitable[dict]]], name: str, arguments: str
+) -> str:
+    """Run a tool and return its JSON result. Failures become {"error": ...} for the LLM."""
+    try:
+        handler = handlers.get(name)
+        if handler is None:
+            raise ValueError(f"Unknown tool {name!r}")
+        args = json.loads(arguments or "{}")
+        if not isinstance(args, dict):
+            raise ValueError("Tool arguments must be a JSON object")
+        result = await handler(**args)
+    except Exception as e:
+        logger.exception("Tool %s failed", name)
+        result = {"error": f"{type(e).__name__}: {e}"}
+    return json.dumps(result, ensure_ascii=False)
 
 
 def _tool(name: str, description: str, properties: dict, required: tuple[str, ...] = ()) -> dict:
@@ -63,35 +80,6 @@ _FILTER = {
 }
 
 SCHEMAS = [
-    _tool(
-        "search_memory",
-        "Search long-term memories about the user. Use it only when the conversation depends on"
-        " something the user may have told you before, and before creating or updating a memory.",
-        {
-            "query": {"type": "string"},
-            "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": MAX_LIMIT,
-                "description": "Maximum number of results. Default 5.",
-            },
-        },
-        ("query",),
-    ),
-    _tool(
-        "create_memory",
-        "Store a new long-term memory: durable information about the user, such as goals,"
-        " preferences, plans, ideas or important personal context. Not for todos.",
-        {"content": {"type": "string", "description": "A short, self-contained statement."}},
-        ("content",),
-    ),
-    _tool(
-        "update_memory",
-        "Replace the content of an existing memory.",
-        {"id": _ID, "content": {"type": "string"}},
-        ("id", "content"),
-    ),
-    _tool("delete_memory", "Delete a memory that is wrong or superseded.", {"id": _ID}, ("id",)),
     _tool(
         "create_todo",
         "Create a todo: something the user needs to do. Optionally due on a day, in a week or in"
@@ -164,33 +152,50 @@ SCHEMAS = [
         {"name": _TAG},
         ("name",),
     ),
+]
+
+_NOTE_NAME = {
+    "type": "string",
+    "description": "Short lowercase name with hyphens between words, like shopping-list.",
+}
+NOTE_SCHEMAS = [
     _tool(
-        "update_profile",
-        "Replace one block of the profile that is included with every message. The content"
-        " replaces the whole block, so include what still applies. An empty string clears it.",
+        "read_note",
+        "Read a note: a named page about one topic, kept out of sight until it's needed.",
+        {"name": _NOTE_NAME},
+        ("name",),
+    ),
+    _tool(
+        "write_note",
+        "Create a note, or replace a note's whole content. To change an existing note, read it"
+        " first and write it back with the change, keeping what still applies.",
         {
-            "section": {
-                "type": "string",
-                "enum": list(SECTIONS),
-                "description": "assistant: about you. user: about the user.",
-            },
+            "name": _NOTE_NAME,
             "content": {
                 "type": "string",
-                "description": f"At most {PROFILE_MAX_LENGTH} characters.",
+                "description": f"The full content, at most {NOTE_MAX_LENGTH:,} characters.",
+            },
+            "description": {
+                "type": "string",
+                "description": "One line saying what the note is for, so it's found when"
+                " relevant. Required for a new note; leave it out to keep the current one.",
             },
         },
-        ("section", "content"),
+        ("name", "content"),
     ),
+    _tool("delete_note", "Delete a note.", {"name": _NOTE_NAME}, ("name",)),
 ]
+SCHEMAS += NOTE_SCHEMAS
 
 
 class Toolbox:
+    """The chat assistant's tools: todos, tags and notes."""
+
     schemas = SCHEMAS
 
-    def __init__(self, memories: Memories, todos: Todos, profile: Profile, tz: tzinfo):
-        self.memories = memories
+    def __init__(self, todos: Todos, memory: Memory, tz: tzinfo):
         self.todos = todos
-        self.profile = profile
+        self.memory = memory
         self.tz = tz
         self._handlers = {
             schema["function"]["name"]: getattr(self, "_" + schema["function"]["name"])
@@ -198,33 +203,7 @@ class Toolbox:
         }
 
     async def call(self, name: str, arguments: str) -> str:
-        """Run a tool and return its JSON result. Failures become {"error": ...} for the LLM."""
-        try:
-            handler = self._handlers.get(name)
-            if handler is None:
-                raise ValueError(f"Unknown tool {name!r}")
-            args = json.loads(arguments or "{}")
-            if not isinstance(args, dict):
-                raise ValueError("Tool arguments must be a JSON object")
-            result = await handler(**args)
-        except Exception as e:
-            logger.exception("Tool %s failed", name)
-            result = {"error": f"{type(e).__name__}: {e}"}
-        return json.dumps(result, ensure_ascii=False)
-
-    async def _search_memory(self, query: str, limit: int = 5) -> dict:
-        found = await self.memories.search(query, int(limit))
-        return {"memories": [{**m, "updated_at": self._local(m["updated_at"])} for m in found]}
-
-    async def _create_memory(self, content: str) -> dict:
-        return {"created": await self.memories.create(content)}
-
-    async def _update_memory(self, id: int, content: str) -> dict:
-        return {"updated": await self.memories.update(int(id), content)}
-
-    async def _delete_memory(self, id: int) -> dict:
-        self.memories.delete(int(id))
-        return {"deleted": int(id)}
+        return await run_tool(self._handlers, name, arguments)
 
     async def _create_todo(
         self,
@@ -288,9 +267,14 @@ class Toolbox:
         tag = self.todos.tags.require(name)[1]
         return {"deleted": tag, "todos_untagged": self.todos.tags.delete(tag)}
 
-    async def _update_profile(self, section: str, content: str) -> dict:
-        self.profile.update(section, content)
-        return {"updated": section}
+    async def _read_note(self, name: str) -> dict:
+        return self.memory.read_note(name)
+
+    async def _write_note(self, name: str, content: str, description: str | None = None) -> dict:
+        return {"written": self.memory.write_note(name, content, description)}
+
+    async def _delete_note(self, name: str) -> dict:
+        return {"deleted": self.memory.delete_note(name)}
 
     def _todo(self, todo: dict) -> dict:
         return {

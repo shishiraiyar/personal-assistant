@@ -83,6 +83,70 @@ MIGRATIONS = (
             "CREATE INDEX todo_tags_by_tag ON todo_tags (tag_id)",
         ),
     ),
+    Migration(
+        "Memory blocks, notes, conversation log and dreams",
+        (
+            """CREATE TABLE blocks (
+                name TEXT PRIMARY KEY
+                    CHECK (name IN ('about_me', 'about_user', 'working_memory')),
+                content TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )""",
+            """CREATE TABLE block_versions (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                replaced_at TEXT NOT NULL
+            )""",
+            """CREATE TABLE notes (
+                name TEXT PRIMARY KEY,
+                description TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )""",
+            """CREATE TABLE note_versions (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                content TEXT NOT NULL,
+                replaced_at TEXT NOT NULL
+            )""",
+            """CREATE TABLE conversation_log (
+                id INTEGER PRIMARY KEY,
+                at TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
+                content TEXT,
+                tool_calls TEXT,
+                tool_call_id TEXT
+            )""",
+            """CREATE TABLE dreams (
+                id INTEGER PRIMARY KEY,
+                started_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('ok', 'failed')),
+                cutoff_log_id INTEGER NOT NULL,
+                summary TEXT,
+                error TEXT
+            )""",
+            # The old profile becomes the first two blocks.
+            """INSERT INTO blocks (name, content, updated_at)
+            SELECT 'about_me',
+                COALESCE((SELECT content FROM profile WHERE section = 'assistant'), ''),
+                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')""",
+            """INSERT INTO blocks (name, content, updated_at)
+            SELECT 'about_user',
+                COALESCE((SELECT content FROM profile WHERE section = 'user'), ''),
+                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')""",
+            # Old memories land in working memory as-is, for the first dream to sort out.
+            """INSERT INTO blocks (name, content, updated_at)
+            SELECT 'working_memory',
+                COALESCE('Imported memories (to tidy):' || char(10)
+                    || group_concat('- ' || content, char(10)), ''),
+                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
+            FROM (SELECT content FROM memories WHERE deleted_at IS NULL ORDER BY id)""",
+        ),
+    ),
 )
 
 
