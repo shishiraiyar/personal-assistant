@@ -1,15 +1,23 @@
+import sqlite3
+from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from telegram import Update, User
 from telegram.error import Conflict, NetworkError, TimedOut
 from telegram.ext import CommandHandler
 
+from assistant.agent import Agent
 from assistant.bot import COMMANDS, TelegramBot, split_message
-from assistant.dreamer import Dream
+from assistant.conversation import Conversation
+from assistant.dreamer import Dream, Dreamer
 from assistant.memory import Memory
+from assistant.reminders import deliver_due
+from assistant.timeutil import to_iso
 from assistant.todos import Todos
-from tests.fakes import IST
+from assistant.tools import Toolbox
+from tests.fakes import IST, FakeLLM, text_reply
 
 
 def test_split_message():
@@ -80,6 +88,163 @@ def message(bot: TelegramBot, user_id: int, text: str) -> Update:
 
 def handler_for(bot: TelegramBot, update: Update):
     return next((h for h in bot.app.handlers[0] if h.check_update(update)), None)
+
+
+@pytest.fixture
+def reminder_bot(bot, conn, clock, monkeypatch):
+    conversation = Conversation(conn, clock)
+    bot.agent = Agent(
+        FakeLLM(text_reply("You already handled it.")),
+        "chat-model",
+        Toolbox(bot.todos, bot.memory, IST),
+        bot.memory,
+        bot.todos.tags,
+        conversation,
+        IST,
+        clock,
+    )
+    bot.dreamer = Dreamer(
+        FakeLLM(text_reply("The task is done.")),
+        "dream-model",
+        bot.memory,
+        conversation,
+        bot.todos,
+        IST,
+        clock,
+    )
+    telegram = SimpleNamespace(send=AsyncMock(), answer=AsyncMock(), edit=AsyncMock())
+    monkeypatch.setattr(type(bot.app.bot), "send_message", telegram.send)
+    monkeypatch.setattr(type(bot.app.bot), "answer_callback_query", telegram.answer)
+    monkeypatch.setattr(type(bot.app.bot), "edit_message_text", telegram.edit)
+    return bot, telegram
+
+
+async def send_test_reminder(bot, telegram, clock):
+    todo = bot.todos.create("Call the bank", remind_at=clock() + timedelta(minutes=1))
+    clock.advance(minutes=1)
+    await deliver_due(bot.todos, bot._send_reminder, bot.agent.add_reminder_note)
+    sent = telegram.send.call_args.kwargs
+    assert sent["text"] == "Call the bank"
+    buttons = sent["reply_markup"].inline_keyboard[0]
+    assert [button.text for button in buttons] == ["Done", "Snooze 30m", "Snooze 1h"]
+    return todo, buttons
+
+
+async def tap(bot, button, user_id=42):
+    update = Update.de_json(
+        {
+            "update_id": 2,
+            "callback_query": {
+                "id": "button-tap",
+                "from": {"id": user_id, "is_bot": False, "first_name": "u"},
+                "chat_instance": "private-chat",
+                "data": button.callback_data,
+                "message": {
+                    "message_id": 1,
+                    "date": 1,
+                    "chat": {"id": 42, "type": "private"},
+                    "text": "Call the bank",
+                },
+            },
+        },
+        bot.app.bot,
+    )
+    handler = handler_for(bot, update)
+    assert handler.callback == bot._on_reminder_action
+    await handler.callback(update, None)
+
+
+@pytest.mark.parametrize(
+    ("button_index", "minutes", "outcome"),
+    [
+        (0, 0, "Task completed."),
+        (1, 30, "Next reminder at 14:36."),
+        (2, 60, "Next reminder at 15:06."),
+    ],
+)
+async def test_reminder_button_updates_task_and_next_chat(
+    reminder_bot, clock, button_index, minutes, outcome
+):
+    bot, telegram = reminder_bot
+    original, buttons = await send_test_reminder(bot, telegram, clock)
+    clock.advance(minutes=5)
+    button = buttons[button_index]
+    await tap(bot, button)
+
+    saved = bot.todos.get(original["id"])
+    assert saved["due_start"] == original["due_start"]
+    if minutes:
+        assert saved["status"] == "open"
+        assert saved["remind_at"] == to_iso(clock() + timedelta(minutes=minutes))
+        assert saved["reminded_at"] is None
+    else:
+        assert saved["status"] == "done"
+        assert saved["completed_at"] == to_iso(clock())
+
+    event = {
+        "role": "user",
+        "content": (
+            f"[27 Sep 2026, 14:06] Tapped {button.text} on task #1 “Call the bank”. {outcome}"
+        ),
+    }
+    assert bot.agent.history()[-1] == event
+    assert not bot.agent.client.requests and not bot.dreamer.client.requests
+    assert telegram.edit.call_args.kwargs["text"] == f"Call the bank\n\n{outcome}"
+    assert telegram.edit.call_args.kwargs["reply_markup"] is None
+
+    await tap(bot, button)
+    assert len(bot.agent.history()) == 2
+    assert telegram.edit.await_count == 1
+    await bot.agent.reply("Did I do it?")
+    assert bot.agent.client.requests[0]["messages"][-2] == event
+
+
+async def test_other_user_and_old_reminder_cannot_change_task(reminder_bot, clock):
+    bot, telegram = reminder_bot
+    todo, buttons = await send_test_reminder(bot, telegram, clock)
+    await tap(bot, buttons[0], user_id=7)
+    assert bot.todos.get(todo["id"])["status"] == "open"
+    assert len(bot.agent.history()) == 1
+
+    await tap(bot, buttons[1])
+    clock.advance(minutes=30)
+    await deliver_due(bot.todos, bot._send_reminder, bot.agent.add_reminder_note)
+    await tap(bot, buttons[0])
+    assert bot.todos.get(todo["id"])["status"] == "open"
+    assert len(bot.agent.history()) == 3
+    assert telegram.answer.call_args.kwargs["text"] == "This reminder is no longer current."
+
+
+async def test_button_only_activity_triggers_reflection(reminder_bot, clock):
+    bot, telegram = reminder_bot
+    _, buttons = await send_test_reminder(bot, telegram, clock)
+    next_reflection = clock() + timedelta(hours=14)
+    assert not bot.dreamer.due(next_reflection)
+    await tap(bot, buttons[0])
+    clock.advance(hours=14)
+    assert bot.dreamer.due(clock())
+    await bot.dreamer.dream()
+    report = bot.dreamer.client.requests[0]["messages"][1]["content"]
+    assert "Tapped Done on task #1 “Call the bank”. Task completed." in report
+    assert "Completed: Call the bank" in report
+
+
+@pytest.mark.parametrize("button_index", [0, 1])
+async def test_task_update_rolls_back_if_button_history_cannot_be_saved(
+    reminder_bot, conn, clock, button_index
+):
+    bot, telegram = reminder_bot
+    todo, buttons = await send_test_reminder(bot, telegram, clock)
+    before = bot.todos.get(todo["id"])
+    conn.execute(
+        "CREATE TRIGGER fail_button_log BEFORE INSERT ON conversation_log"
+        " WHEN NEW.role = 'user' BEGIN SELECT RAISE(ABORT, 'failed to log'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="failed to log"):
+        await tap(bot, buttons[button_index])
+    assert bot.todos.get(todo["id"]) == before
+    assert len(bot.agent.history()) == 1
+    telegram.edit.assert_not_awaited()
 
 
 def test_commands_are_registered_and_skip_the_llm(bot, monkeypatch):

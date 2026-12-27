@@ -2,6 +2,7 @@ import sqlite3
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta, tzinfo
 
+from assistant.db import transaction
 from assistant.tags import Tags
 from assistant.timeutil import (
     format_local,
@@ -129,7 +130,7 @@ class Todos:
             raise ValueError("Nothing to update")
         changes["updated_at"] = to_iso(self.clock())
         assignments = ", ".join(f"{column} = ?" for column in changes)
-        with self.conn:
+        with transaction(self.conn):
             self.conn.execute(
                 f"UPDATE todos SET {assignments} WHERE id = ?", (*changes.values(), todo_id)
             )
@@ -142,7 +143,7 @@ class Todos:
         if self.get(todo_id)["status"] == "done":
             raise ValueError(f"Todo {todo_id} is already done")
         now = to_iso(self.clock())
-        with self.conn:
+        with transaction(self.conn):
             self.conn.execute(
                 "UPDATE todos SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ?",
                 (now, now, todo_id),
@@ -208,10 +209,16 @@ class Todos:
         ).fetchall()
         return [self._row(row) for row in rows]
 
-    def mark_reminded(self, todo_id: int, now: datetime) -> None:
+    def mark_reminded(
+        self, todo_id: int, now: datetime, *, scheduled_at: str | None = None
+    ) -> None:
         with self.conn:
+            # The reminder can be rescheduled or canceled while the Telegram send is in flight.
             self.conn.execute(
-                "UPDATE todos SET reminded_at = ? WHERE id = ?", (to_iso(now), todo_id)
+                "UPDATE todos SET reminded_at = ? WHERE id = ?"
+                " AND remind_at = COALESCE(?, remind_at)"
+                " AND reminded_at IS NULL AND status = 'open' AND deleted_at IS NULL",
+                (to_iso(now), todo_id, scheduled_at),
             )
 
     def activity_since(self, moment: datetime) -> dict[str, list[dict]]:

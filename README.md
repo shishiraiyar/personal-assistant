@@ -29,9 +29,9 @@ updates what the assistant remembers.
   and tidies them at night.
 - **Todos**: tasks and reminders in one. A todo can be due on a day, in a week or in a month
   (or have no date), and can have a reminder at a specific time. "Remind me to buy milk at
-  5 PM" is a todo for today with a 17:00 reminder. When a reminder is due, the todo's title is
-  sent to you as-is. The todo stays open until you say it's done, and completing or deleting
-  it cancels its reminder.
+  5 PM" is a todo for today with a 17:00 reminder. Reminders have **Done**, **Snooze 30m** and
+  **Snooze 1h** buttons. Snoozing moves the reminder and keeps the due date. Button actions are
+  logged for the assistant to see later, and completing or deleting a todo cancels its reminder.
 - **Priorities**: none, low, medium or high. By default it sets one only when you state one or
   use a clear word like "urgent" (high) or "no rush" (low). Lists stay in date order; priority
   only orders todos due on the same date.
@@ -55,8 +55,8 @@ Failures are reported, not hidden. Unexpected errors are sent to you on Telegram
 
 ## The nightly reflection
 
-- At 04:00 (in `TIMEZONE`), if you've talked to the assistant since its last reflection, it
-  looks back on the day using `DREAM_MODEL`. It's the same assistant: it gets the same system
+- At 04:00 (in `TIMEZONE`), if you've talked to the assistant or used a reminder button since its
+  last reflection, it looks back on the day using `DREAM_MODEL`. It gets the same system
   prompt as during the day (its three sections and the list of notes), followed by
   instructions for the reflection, and reads the day's conversation, the notes it used and
   what happened to your todos.
@@ -205,8 +205,7 @@ sqlite3 data/assistant.db ".backup 'backups/assistant-$(date +%F).db'"
 
 ## Roadmap
 
-- **Next**: recurring reminders, a cheap router in front of the main LLM, Done/Snooze buttons
-  on reminders, voice notes.
+- **Next**: recurring reminders, a cheap router in front of the main LLM, voice notes.
 - **Later**: boolean tag filters (`||` and parentheses), searching past conversations,
   separate conversations using Telegram's threaded mode (topics in the private chat with the
   bot), and a dedicated UI.
