@@ -91,10 +91,12 @@ async def test_reschedule_during_delivery_leaves_the_new_reminder_armed(todos, c
 
     async def reschedule(text, todo_id, sent_at):
         todos.update(todo_id, remind_at=at(16))
+        return 42, 1
 
     await deliver_due(todos, reschedule)
     assert todos.get(todo["id"])["reminded_at"] is None
     assert todos.due_reminders(at(16))[0]["id"] == todo["id"]
+    assert todos.stale_reminder_keyboards() == [(42, 1)]
 
 
 async def test_loop_reports_unexpected_errors(todos, send, monkeypatch):

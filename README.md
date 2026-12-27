@@ -32,6 +32,7 @@ updates what the assistant remembers.
   5 PM" is a todo for today with a 17:00 reminder. Reminders have **Done**, **Snooze 30m** and
   **Snooze 1h** buttons. Snoozing moves the reminder and keeps the due date. Button actions are
   logged for the assistant to see later, and completing or deleting a todo cancels its reminder.
+  Completing a task or changing its reminder in chat also clears the buttons on its old reminder.
 - **Priorities**: none, low, medium or high. By default it sets one only when you state one or
   use a clear word like "urgent" (high) or "no rush" (low). Lists stay in date order; priority
   only orders todos due on the same date.

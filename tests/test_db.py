@@ -55,7 +55,7 @@ def backups(tmp_path) -> list[str]:
 
 def test_new_database_gets_every_migration_and_no_backup(tmp_path):
     conn = db.connect(str(tmp_path / "assistant.db"), IST)
-    assert db.schema_version(conn) == len(MIGRATIONS) == 3
+    assert db.schema_version(conn) == len(MIGRATIONS)
     assert "priority" in columns(conn, "todos")
     assert columns(conn, "tags") == ["id", "name", "created_at"]
     assert columns(conn, "notes") == ["name", "description", "content", "created_at", "updated_at"]
@@ -68,6 +68,7 @@ def test_new_database_gets_every_migration_and_no_backup(tmp_path):
         "tool_call_id",
     ]
     assert blocks(conn) == {"about_me": ABOUT_ME_SEED, "about_user": "", "working_memory": ""}
+    assert columns(conn, "reminder_keyboards") == ["chat_id", "message_id", "todo_id", "sent_at"]
     assert columns(conn, "profile") == []
     assert backups(tmp_path) == []
 
@@ -76,13 +77,15 @@ def test_v2_database_is_backed_up_and_upgraded_with_its_data(tmp_path):
     path = tmp_path / "assistant.db"
     v2_database(path)
     conn = db.connect(str(path), IST)
-    assert db.schema_version(conn) == 3
+    assert db.schema_version(conn) == len(MIGRATIONS)
     row = conn.execute("SELECT title, priority FROM todos").fetchone()
     assert tuple(row) == ("Buy milk", 0)
     assert blocks(conn) == {"about_me": ABOUT_ME_SEED, "about_user": "", "working_memory": ""}
 
     [backup] = backups(tmp_path)
-    assert backup.startswith("assistant-before-schema-3-") and backup.endswith(".db")
+    assert backup.startswith(f"assistant-before-schema-{len(MIGRATIONS)}-") and backup.endswith(
+        ".db"
+    )
     old = sqlite3.connect(tmp_path / "backups" / backup)
     assert old.execute("PRAGMA user_version").fetchone()[0] == 0
     assert "priority" not in columns(old, "todos")
@@ -93,7 +96,7 @@ def test_v3_memories_are_carried_over(tmp_path):
     path = tmp_path / "assistant.db"
     v3_database(path)
     conn = db.connect(str(path), IST)
-    assert db.schema_version(conn) == 3
+    assert db.schema_version(conn) == len(MIGRATIONS)
     assert blocks(conn) == {
         "about_me": ABOUT_ME_SEED,
         "about_user": "",
@@ -105,7 +108,27 @@ def test_v3_memories_are_carried_over(tmp_path):
     assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 3
     assert columns(conn, "profile") == []
     [backup] = backups(tmp_path)
-    assert backup.startswith("assistant-before-schema-3-")
+    assert backup.startswith(f"assistant-before-schema-{len(MIGRATIONS)}-")
+
+
+def test_reminder_keyboard_migration_preserves_existing_reminder(tmp_path):
+    path = tmp_path / "assistant.db"
+    conn = sqlite3.connect(path)
+    db.migrate(conn, None, IST, MIGRATIONS[:3])
+    reminder = "2026-09-27T11:30:00+00:00"
+    with conn:
+        conn.execute(
+            "INSERT INTO todos (title, created_at, updated_at, remind_at, reminded_at)"
+            " VALUES ('Buy milk', 'then', 'then', ?, ?)",
+            (reminder, reminder),
+        )
+    conn.close()
+
+    conn = db.connect(str(path), IST)
+    row = conn.execute("SELECT remind_at, reminded_at FROM todos").fetchone()
+    assert tuple(row) == (reminder, reminder)
+    assert conn.execute("SELECT COUNT(*) FROM reminder_keyboards").fetchone()[0] == 0
+    conn.close()
 
 
 def test_up_to_date_database_is_not_backed_up_again(tmp_path):
@@ -131,7 +154,7 @@ def test_failed_migration_changes_nothing_and_keeps_the_backup(tmp_path):
     with pytest.raises(MigrationError) as error:
         db.migrate(conn, path, IST, broken)
     message = str(error.value)
-    assert message.startswith("Migration 4 (Broken) failed: no such table: missing.")
+    assert message.startswith(f"Migration {len(broken)} (Broken) failed: no such table: missing.")
     assert "still at schema version 0" in message
     assert "The backup is at" in message
     # Every migration ran in the same transaction, so all of them were rolled back.
@@ -145,10 +168,13 @@ def test_failed_migration_changes_nothing_and_keeps_the_backup(tmp_path):
 
 def test_newer_database_is_refused(tmp_path):
     path = tmp_path / "assistant.db"
+    newer_version = len(MIGRATIONS) + 1
     conn = sqlite3.connect(path)
-    conn.execute("PRAGMA user_version = 4")
+    conn.execute(f"PRAGMA user_version = {newer_version}")
     conn.close()
-    with pytest.raises(MigrationError, match="schema version 4, but this version of the app"):
+    with pytest.raises(
+        MigrationError, match=f"schema version {newer_version}, but this version of the app"
+    ):
         db.connect(str(path), IST)
 
 
@@ -163,4 +189,4 @@ def test_backup_failure_stops_before_migrating(tmp_path):
 
 
 def test_in_memory_database(conn):
-    assert db.schema_version(conn) == 3
+    assert db.schema_version(conn) == len(MIGRATIONS)

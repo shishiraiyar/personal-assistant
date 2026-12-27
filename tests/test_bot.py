@@ -1,23 +1,27 @@
+import asyncio
 import sqlite3
+from contextlib import closing
 from datetime import timedelta
+from itertools import count
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from telegram import Update, User
-from telegram.error import Conflict, NetworkError, TimedOut
+from telegram.error import BadRequest, Conflict, NetworkError, TimedOut
 from telegram.ext import CommandHandler
 
+from assistant import db
 from assistant.agent import Agent
 from assistant.bot import COMMANDS, TelegramBot, split_message
 from assistant.conversation import Conversation
 from assistant.dreamer import Dream, Dreamer
 from assistant.memory import Memory
-from assistant.reminders import deliver_due
+from assistant.reminders import deliver_due, run
 from assistant.timeutil import to_iso
 from assistant.todos import Todos
 from assistant.tools import Toolbox
-from tests.fakes import IST, FakeLLM, text_reply
+from tests.fakes import IST, FakeLLM, text_reply, tool_reply
 
 
 def test_split_message():
@@ -112,10 +116,21 @@ def reminder_bot(bot, conn, clock, monkeypatch):
         IST,
         clock,
     )
-    telegram = SimpleNamespace(send=AsyncMock(), answer=AsyncMock(), edit=AsyncMock())
+    message_ids = count(1)
+    telegram = SimpleNamespace(
+        send=AsyncMock(
+            side_effect=lambda **kwargs: SimpleNamespace(
+                chat_id=kwargs["chat_id"], message_id=next(message_ids)
+            )
+        ),
+        answer=AsyncMock(),
+        edit=AsyncMock(),
+        edit_keyboard=AsyncMock(),
+    )
     monkeypatch.setattr(type(bot.app.bot), "send_message", telegram.send)
     monkeypatch.setattr(type(bot.app.bot), "answer_callback_query", telegram.answer)
     monkeypatch.setattr(type(bot.app.bot), "edit_message_text", telegram.edit)
+    monkeypatch.setattr(type(bot.app.bot), "edit_message_reply_markup", telegram.edit_keyboard)
     return bot, telegram
 
 
@@ -130,7 +145,7 @@ async def send_test_reminder(bot, telegram, clock):
     return todo, buttons
 
 
-async def tap(bot, button, user_id=42):
+async def tap(bot, button, user_id=42, *, message_id=1):
     update = Update.de_json(
         {
             "update_id": 2,
@@ -140,7 +155,7 @@ async def tap(bot, button, user_id=42):
                 "chat_instance": "private-chat",
                 "data": button.callback_data,
                 "message": {
-                    "message_id": 1,
+                    "message_id": message_id,
                     "date": 1,
                     "chat": {"id": 42, "type": "private"},
                     "text": "Call the bank",
@@ -191,12 +206,92 @@ async def test_reminder_button_updates_task_and_next_chat(
     assert not bot.agent.client.requests and not bot.dreamer.client.requests
     assert telegram.edit.call_args.kwargs["text"] == f"Call the bank\n\n{outcome}"
     assert telegram.edit.call_args.kwargs["reply_markup"] is None
+    await bot._clear_stale_reminder_keyboards()
+    telegram.edit_keyboard.assert_not_awaited()
 
     await tap(bot, button)
     assert len(bot.agent.history()) == 2
     assert telegram.edit.await_count == 1
     await bot.agent.reply("Did I do it?")
     assert bot.agent.client.requests[0]["messages"][-2] == event
+
+
+async def change_task_in_chat(bot, tool, **arguments):
+    bot.agent.client.responses[:] = [tool_reply((tool, arguments)), text_reply("Updated.")]
+    reply_text = AsyncMock()
+    update = SimpleNamespace(message=SimpleNamespace(text="Update the task", reply_text=reply_text))
+    await bot._on_text(update, None)
+    reply_text.assert_awaited_once_with("Updated.")
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "clears_keyboard"),
+    [
+        ("complete_todo", {}, True),
+        ("update_todo", {"remind_at": "2026-09-27T14:30"}, True),
+        ("update_todo", {"remind_at": ""}, True),
+        ("update_todo", {"due_date": "2026-09-28"}, False),
+    ],
+)
+async def test_chat_changes_clear_only_outdated_buttons(
+    reminder_bot, clock, tool, arguments, clears_keyboard
+):
+    bot, telegram = reminder_bot
+    todo, _ = await send_test_reminder(bot, telegram, clock)
+    await change_task_in_chat(bot, tool, id=todo["id"], **arguments)
+
+    if clears_keyboard:
+        telegram.edit_keyboard.assert_awaited_once_with(chat_id=42, message_id=1, reply_markup=None)
+        telegram.edit.assert_not_awaited()
+    else:
+        telegram.edit_keyboard.assert_not_awaited()
+        assert bot.todos.get(todo["id"])["due_start"] == "2026-09-28"
+    assert bot.todos.stale_reminder_keyboards() == []
+
+
+async def test_retry_removes_only_the_old_delivery_after_rescheduling(reminder_bot, clock):
+    bot, telegram = reminder_bot
+    todo, _ = await send_test_reminder(bot, telegram, clock)
+    telegram.edit_keyboard.side_effect = [TimedOut(), None]
+    await change_task_in_chat(bot, "update_todo", id=todo["id"], remind_at="2026-09-27T14:30")
+    assert bot.todos.stale_reminder_keyboards() == [(42, 1)]
+
+    clock.advance(minutes=29)
+    await deliver_due(bot.todos, bot._send_reminder, bot.agent.add_reminder_note)
+    await bot._clear_stale_reminder_keyboards()
+    assert [call.kwargs["message_id"] for call in telegram.edit_keyboard.await_args_list] == [1, 1]
+    assert bot.todos.stale_reminder_keyboards() == []
+
+    done, *_ = telegram.send.call_args.kwargs["reply_markup"].inline_keyboard[0]
+    await tap(bot, done, message_id=2)
+    assert bot.todos.get(todo["id"])["status"] == "done"
+
+
+async def test_reminder_loop_retries_pending_cleanup_after_restart(reminder_bot, clock, tmp_path):
+    bot, telegram = reminder_bot
+    path = str(tmp_path / "assistant.db")
+    telegram.edit_keyboard.side_effect = [TimedOut(), BadRequest("Message is not modified")]
+    with closing(db.connect(path)) as conn:
+        bot.todos = Todos(conn, IST, clock)
+        bot.agent.conversation = Conversation(conn, clock)
+        todo, _ = await send_test_reminder(bot, telegram, clock)
+        bot.todos.complete(todo["id"])
+        await bot._clear_stale_reminder_keyboards()
+        assert bot.todos.stale_reminder_keyboards() == [(42, 1)]
+
+    with closing(db.connect(path)) as conn:
+        bot.todos = Todos(conn, IST, clock)
+
+        async def clean_once():
+            await bot._clear_stale_reminder_keyboards()
+            raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await run(
+                bot.todos, bot._send_reminder, bot.send_to_user, clear_stale_keyboards=clean_once
+            )
+        assert bot.todos.stale_reminder_keyboards() == []
+    assert telegram.edit_keyboard.await_count == 2
 
 
 async def test_other_user_and_old_reminder_cannot_change_task(reminder_bot, clock):

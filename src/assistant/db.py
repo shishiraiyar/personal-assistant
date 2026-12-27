@@ -181,6 +181,18 @@ MIGRATIONS = (
             "DROP TABLE profile",
         ),
     ),
+    Migration(
+        "Track Telegram reminder keyboards",
+        (
+            """CREATE TABLE reminder_keyboards (
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                todo_id INTEGER NOT NULL REFERENCES todos (id),
+                sent_at TEXT NOT NULL,
+                PRIMARY KEY (chat_id, message_id)
+            )""",
+        ),
+    ),
 )
 
 

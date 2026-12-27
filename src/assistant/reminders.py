@@ -18,7 +18,7 @@ BUTTONS = {
 
 logger = logging.getLogger(__name__)
 
-Send = Callable[[str, int, datetime], Awaitable[object]]
+Send = Callable[[str, int, datetime], Awaitable[tuple[int, int] | None]]
 OnSent = Callable[[dict], object]
 
 
@@ -30,11 +30,11 @@ async def deliver_due(todos: Todos, send: Send, on_sent: OnSent | None = None) -
         if sent_at - remind_at > LATE_AFTER:
             text += f"\n\n(Late: this was due {format_local(remind_at, todos.tz)})"
         try:
-            await send(text, todo["id"], sent_at)
+            keyboard = await send(text, todo["id"], sent_at)
         except Exception:
             logger.exception("Failed to send reminder for todo %s; retrying next check", todo["id"])
             continue
-        todos.mark_reminded(todo["id"], sent_at, scheduled_at=todo["remind_at"])
+        todos.mark_reminded(todo["id"], sent_at, scheduled_at=todo["remind_at"], keyboard=keyboard)
         if on_sent is not None:
             on_sent(todo)
 
@@ -45,10 +45,14 @@ async def run(
     report_error: Callable[[str], Awaitable[object]],
     on_sent: OnSent | None = None,
     interval: float = POLL_SECONDS,
+    *,
+    clear_stale_keyboards: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     while True:
         try:
             await deliver_due(todos, send, on_sent)
+            if clear_stale_keyboards is not None:
+                await clear_stale_keyboards()
         except Exception as e:
             logger.exception("Reminder check failed")
             try:

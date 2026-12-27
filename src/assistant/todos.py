@@ -210,15 +210,44 @@ class Todos:
         return [self._row(row) for row in rows]
 
     def mark_reminded(
-        self, todo_id: int, now: datetime, *, scheduled_at: str | None = None
+        self,
+        todo_id: int,
+        now: datetime,
+        *,
+        scheduled_at: str | None = None,
+        keyboard: tuple[int, int] | None = None,
     ) -> None:
-        with self.conn:
+        sent_at = to_iso(now)
+        with transaction(self.conn):
             # The reminder can be rescheduled or canceled while the Telegram send is in flight.
             self.conn.execute(
                 "UPDATE todos SET reminded_at = ? WHERE id = ?"
                 " AND remind_at = COALESCE(?, remind_at)"
                 " AND reminded_at IS NULL AND status = 'open' AND deleted_at IS NULL",
-                (to_iso(now), todo_id, scheduled_at),
+                (sent_at, todo_id, scheduled_at),
+            )
+            # Track the keyboard even if the task changed while Telegram was sending it.
+            if keyboard is not None:
+                self.conn.execute(
+                    "INSERT INTO reminder_keyboards (chat_id, message_id, todo_id, sent_at)"
+                    " VALUES (?, ?, ?, ?)",
+                    (*keyboard, todo_id, sent_at),
+                )
+
+    def stale_reminder_keyboards(self) -> list[tuple[int, int]]:
+        rows = self.conn.execute(
+            "SELECT k.chat_id, k.message_id FROM reminder_keyboards AS k"
+            " LEFT JOIN todos AS t ON t.id = k.todo_id AND t.status = 'open'"
+            " AND t.deleted_at IS NULL AND t.reminded_at = k.sent_at"
+            " WHERE t.id IS NULL"
+        ).fetchall()
+        return [(row["chat_id"], row["message_id"]) for row in rows]
+
+    def forget_reminder_keyboard(self, chat_id: int, message_id: int) -> None:
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM reminder_keyboards WHERE chat_id = ? AND message_id = ?",
+                (chat_id, message_id),
             )
 
     def activity_since(self, moment: datetime) -> dict[str, list[dict]]:

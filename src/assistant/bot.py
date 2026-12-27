@@ -5,7 +5,7 @@ import re
 from datetime import datetime
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
-from telegram.error import NetworkError, TelegramError
+from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -67,6 +67,7 @@ class TelegramBot:
         self.memory = memory
         self.dreamer = dreamer
         self._tasks: list[asyncio.Task] = []
+        self._keyboard_cleanup_lock = asyncio.Lock()
 
         self.app = (
             ApplicationBuilder()
@@ -95,19 +96,49 @@ class TelegramBot:
                 chat_id=self.allowed_user_id, text=chunk, disable_notification=silent
             )
 
-    async def _send_reminder(self, text: str, todo_id: int, sent_at: datetime) -> None:
+    async def _send_reminder(
+        self, text: str, todo_id: int, sent_at: datetime
+    ) -> tuple[int, int] | None:
+        chunks = split_message(text)
+        if not chunks:
+            return None
+
         delivery = f"{todo_id}:{to_iso(sent_at)}"
         buttons = [
             InlineKeyboardButton(label, callback_data=f"reminder:{action}:{delivery}")
             for action, (label, _) in reminder_loop.BUTTONS.items()
         ]
-        chunks = split_message(text)
-        for index, chunk in enumerate(chunks, start=1):
-            await self.app.bot.send_message(
-                chat_id=self.allowed_user_id,
-                text=chunk,
-                reply_markup=InlineKeyboardMarkup([buttons]) if index == len(chunks) else None,
-            )
+        for chunk in chunks[:-1]:
+            await self.app.bot.send_message(chat_id=self.allowed_user_id, text=chunk)
+        sent = await self.app.bot.send_message(
+            chat_id=self.allowed_user_id,
+            text=chunks[-1],
+            reply_markup=InlineKeyboardMarkup([buttons]),
+        )
+        return sent.chat_id, sent.message_id
+
+    async def _clear_stale_reminder_keyboards(self) -> None:
+        if self._keyboard_cleanup_lock.locked():
+            return
+        async with self._keyboard_cleanup_lock:
+            for chat_id, message_id in self.todos.stale_reminder_keyboards():
+                try:
+                    await self.app.bot.edit_message_reply_markup(
+                        chat_id=chat_id, message_id=message_id, reply_markup=None
+                    )
+                except TelegramError as error:
+                    if not isinstance(error, BadRequest) or not str(error).lower().startswith(
+                        (
+                            "message is not modified",
+                            "message to edit not found",
+                            "message can't be edited",
+                        )
+                    ):
+                        logger.warning(
+                            "Could not remove reminder buttons from %s: %s", message_id, error
+                        )
+                        continue
+                self.todos.forget_reminder_keyboard(chat_id, message_id)
 
     async def _on_reminder_action(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -140,9 +171,12 @@ class TelegramBot:
         except TelegramError:
             logger.warning("Could not edit reminder for todo %s", todo_id, exc_info=True)
             await self.send_to_user(outcome)
+        else:
+            self.todos.forget_reminder_keyboard(message.chat_id, message.message_id)
 
     async def _on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._reply(update, await self.agent.reply(update.message.text))
+        await self._clear_stale_reminder_keyboards()
 
     async def _on_today(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         tag_filter = " ".join(context.args or [])
@@ -199,7 +233,11 @@ class TelegramBot:
         self._tasks = [
             asyncio.create_task(
                 reminder_loop.run(
-                    self.todos, self._send_reminder, self.send_to_user, self.agent.add_reminder_note
+                    self.todos,
+                    self._send_reminder,
+                    self.send_to_user,
+                    self.agent.add_reminder_note,
+                    clear_stale_keyboards=self._clear_stale_reminder_keyboards,
                 )
             ),
             asyncio.create_task(
