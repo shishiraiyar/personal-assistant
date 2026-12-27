@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Callable
 from datetime import datetime
 
+from assistant.db import transaction
 from assistant.timeutil import to_iso, utcnow
 
 _LAST_CUTOFF = (
@@ -21,7 +22,7 @@ class Conversation:
     def append(self, messages: list[dict]) -> None:
         """Log chat messages (user, assistant with or without tool calls, tool results)."""
         now = to_iso(self.clock())
-        with self.conn:
+        with transaction(self.conn):
             self.conn.executemany(
                 "INSERT INTO conversation_log (at, role, content, tool_calls, tool_call_id)"
                 " VALUES (?, ?, ?, ?, ?)",

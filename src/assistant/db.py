@@ -1,5 +1,7 @@
 import logging
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
@@ -179,6 +181,18 @@ MIGRATIONS = (
             "DROP TABLE profile",
         ),
     ),
+    Migration(
+        "Track Telegram reminder keyboards",
+        (
+            """CREATE TABLE reminder_keyboards (
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                todo_id INTEGER NOT NULL REFERENCES todos (id),
+                sent_at TEXT NOT NULL,
+                PRIMARY KEY (chat_id, message_id)
+            )""",
+        ),
+    ),
 )
 
 
@@ -198,6 +212,17 @@ def connect(path: str, tz: tzinfo = UTC) -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """Start a write transaction or join the caller's transaction on this connection."""
+    if conn.in_transaction:
+        yield
+    else:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield
 
 
 def migrate(

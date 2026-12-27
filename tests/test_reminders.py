@@ -14,7 +14,7 @@ class FakeSender:
         self.sent: list[str] = []
         self.fail = False
 
-    async def __call__(self, text: str) -> None:
+    async def __call__(self, text: str, todo_id: int, sent_at: datetime) -> None:
         if self.fail:
             raise ConnectionError("Telegram is unreachable")
         self.sent.append(text)
@@ -85,14 +85,33 @@ async def test_late_reminder_gets_a_note(todos, send, clock):
     ]
 
 
+async def test_reschedule_during_delivery_leaves_the_new_reminder_armed(todos, clock):
+    todo = todos.create("Buy milk", remind_at=at(15))
+    clock.advance(hours=1)
+
+    async def reschedule(text, todo_id, sent_at):
+        todos.update(todo_id, remind_at=at(16))
+        return 42, 1
+
+    await deliver_due(todos, reschedule)
+    assert todos.get(todo["id"])["reminded_at"] is None
+    assert todos.due_reminders(at(16))[0]["id"] == todo["id"]
+    assert todos.stale_reminder_keyboards() == [(42, 1)]
+
+
 async def test_loop_reports_unexpected_errors(todos, send, monkeypatch):
     def broken(now):
         raise RuntimeError("database is locked")
 
+    errors = []
+
+    async def report_error(text):
+        errors.append(text)
+
     monkeypatch.setattr(todos, "due_reminders", broken)
-    task = asyncio.create_task(reminder_loop.run(todos, send, interval=0.01))
+    task = asyncio.create_task(reminder_loop.run(todos, send, report_error, interval=0.01))
     await asyncio.sleep(0.05)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert send.sent[0] == "Reminder check failed: RuntimeError: database is locked"
+    assert errors[0] == "Reminder check failed: RuntimeError: database is locked"
